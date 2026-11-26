@@ -42,6 +42,13 @@ namespace cial {
         // tjsInterCodeExec.cpp:3023——ctFunction/ctExprFunction 恒真）
         bool instanceOf(const Atom a) override { return a == Runtime::ATOM_FUNCTION; }
 
+        // 函数对象可被宿主/VM 作为接收者（TJS2 tTJSObjectProxy：先查 objthis，
+        // 未命中回退 global）。函数本身没有命名成员，必须报"未找到"而不是
+        // 继承 Object 的 "Not support"，否则裸标识符解析会在回退 global 前中断。
+        [[nodiscard]] bool hasProp(Atom) const override { return false; }
+
+        Value getProp(Atom) override { throw std::runtime_error("in function object Not found property"); }
+
         void call(vm::VMState &vmState, u32 ret, size_t argCount) override;
 
         void markChildren() noexcept override {

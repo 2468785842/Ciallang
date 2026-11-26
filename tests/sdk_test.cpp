@@ -160,3 +160,44 @@ TEST_CASE("SDK native class bases may omit script field initializers", "[sdk]") 
     REQUIRE_FALSE(check.isFailed());
     REQUIRE(inherited->asBool());
 }
+
+TEST_CASE("SDK function receivers fall back to the global object for free names", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    // 匿名函数没有声明期 global 绑定，等价于宿主导出给 Timer 的回调：
+    // 以闭包对象自身为接收者调用时，裸标识符解析先查 this（函数对象），
+    // 未命中必须回退 global，而不是抛 Object 基类的 "Not support"。
+    auto ignored = engine.execute("var total = 0;", result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result callback;
+    auto function = engine.execute("(function() { total = total + 1; return total; })", callback,
+                                   "host://receiver", true);
+    REQUIRE_FALSE(callback.isFailed());
+    REQUIRE(engine.vm().callValue(*function, 0, nullptr, *function).asInteger().unwrap() == 1);
+    Common::Result expression;
+    auto value = engine.execute("total", expression, "host://receiver", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 1);
+}
+
+TEST_CASE("SDK prefix increment updates object and class members", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Holder { var value = 5; function Holder() {} }"
+                                  "var prefixed = new Holder();"
+                                  "var postfixed = new Holder();",
+                                  result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto incremented = engine.execute("++prefixed.value", expression, "host://prefix-member", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(incremented->asInteger().unwrap() == 6);
+    Common::Result old;
+    auto before = engine.execute("postfixed.value++", old, "host://postfix-member", true);
+    REQUIRE_FALSE(old.isFailed());
+    REQUIRE(before->asInteger().unwrap() == 5);
+    Common::Result final;
+    auto after = engine.execute("postfixed.value", final, "host://member", true);
+    REQUIRE_FALSE(final.isFailed());
+    REQUIRE(after->asInteger().unwrap() == 6);
+}

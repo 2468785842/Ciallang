@@ -452,13 +452,42 @@ namespace cial::inter {
             case syntax::TokenType::Increment:
             case syntax::TokenType::Decrement: {
                 // 前缀 ++/--：表达式值为自增/自减后的新值
-                const auto *identifier = dynamic_cast<const syntax::IdentifierExprNode *>(node->rhs);
-                if(!identifier) {
-                    error("prefix ++/-- expects identifier operand", node->location);
+                const bool isIncrement = node->token.type() == syntax::TokenType::Increment;
+                if(const auto *identifier = dynamic_cast<const syntax::IdentifierExprNode *>(node->rhs)) {
+                    generateIncDec(getAtomFromToken(identifier->token), isIncrement, optReg);
+                    break;
+                }
+                // obj.member++/--：旧版 INCGETP/SUBGETP 语义——getter 读旧值、
+                // 加减、setter 写新值；前缀表达式值为新值。
+                const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
+                if(!member || member->token.type() != syntax::TokenType::Dot) {
+                    error("prefix ++/-- expects identifier or member operand", node->location);
                     return;
                 }
-                generateIncDec(getAtomFromToken(identifier->token), node->token.type() == syntax::TokenType::Increment,
-                               optReg);
+                const auto *memberName = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
+                if(!memberName) {
+                    error("prefix ++/-- member must be identifier", node->location);
+                    return;
+                }
+                Register objectReg{ 0 };
+                if(!expectValue(member->lhs, objectReg))
+                    return;
+                const Atom memberAtom = getAtomFromToken(memberName->token);
+                Register currentReg = allocateRegister();
+                _chunk->emit<GPropC>(objectReg, memberAtom, currentReg); // 触发 getter
+                const Register one = allocateRegister();
+                _chunk->emit<LoadImm>(one, 1);
+                if(isIncrement) {
+                    _chunk->emit<Add>(one, currentReg, dst);
+                } else {
+                    // 注意操作数顺序：成员 - 1，而非 1 - 成员
+                    _chunk->emit<Sub>(currentReg, one, dst);
+                }
+                _chunk->emit<DPropC>(objectReg, memberAtom, dst); // 触发 setter（压帧 → Call）
+                freeRegister(one);
+                freeRegister(currentReg);
+                freeRegister(objectReg);
+                optReg = dst;
                 break;
             }
             case syntax::TokenType::Sharp: {
