@@ -351,6 +351,37 @@ TEST_CASE("SDK accepts case labels after the default branch", "[sdk]") {
     REQUIRE(fallback->asInteger().unwrap() == 0);
 }
 
+TEST_CASE("SDK parses class members initialized to void", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class H { var closeButton = void;"
+                                  " function H() {}"
+                                  " function drop() { invalidate closeButton if closeButton !== void; }"
+                                  "}",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+}
+
+TEST_CASE("SDK supports the trailing if condition", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var hits = 0; var value = void; var closeButton = void;"
+                                  "value = 7 if true;"
+                                  "hits = 1 if false;"
+                                  "invalidate value if value !== void;"
+                                  "invalidate closeButton if closeButton !== void;",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result assigned;
+    auto kept = engine.execute("hits", assigned, "host://suffix-if", true);
+    REQUIRE_FALSE(assigned.isFailed());
+    REQUIRE(kept->asInteger().unwrap() == 0);
+}
+
 TEST_CASE("SDK ignores buffered comments between statements", "[sdk]") {
     Engine engine;
     Common::Result result;
