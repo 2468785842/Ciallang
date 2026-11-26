@@ -606,6 +606,26 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK appends with Array.add and searches with Array.find", "[sdk]") {
+    // KAG's Override.tjs: afterInitCallback.add(%[mode:"callback", callback:func]);
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var list = [];"
+                                  "var first = list.add(10);"
+                                  "var second = list.add(20);"
+                                  "var at = list.find(20);"
+                                  "var missing = list.find(99);",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto values = engine.execute("[first, second, at, missing, list.count].join(\",\")",
+                                 check, "host://array-add-find", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(values->asString().unwrap()->toStdStr() == "0,1,1,-1,2");
+}
+
 TEST_CASE("SDK swaps variables inside statement-level expressions", "[sdk]") {
     // MainWindow: if (vert) iw <-> ih, pw <-> ph;
     Engine engine;

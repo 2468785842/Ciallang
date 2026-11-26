@@ -20,6 +20,13 @@ namespace cial::stdlib {
         };
         context.nativeType<Array>()
             .doc("动态数组；支持字面量 []、下标访问、push/pop/sort 等。")
+            .method("find"_str, &stdlib::arrayFind,
+                    api::signature({ { .name = "item", .type = "any" },
+                                     { .name = "start", .type = "Integer" } },
+                                   "Integer", "返回首次出现的下标，找不到为 -1。"))
+            .method("add"_str, &stdlib::arrayAdd,
+                    api::signature({ { .name = "item", .type = "any" } }, "Integer",
+                                   "追加一个元素并返回它的索引（TJS2 Array.add）。"))
             .method("push"_str, &stdlib::arrayPush,
                     api::signature({ { .name = "values", .type = "any", .collapse = true } }, "Integer",
                                    "末尾追加元素，返回新长度。\n@param values "
@@ -41,6 +48,7 @@ namespace cial::stdlib {
             .method(
                 "remove"_str, &stdlib::arrayRemove,
                 api::signature({ { .name = "index", .type = "Integer" } }, "any", "移除并返回指定元素；越界抛出异常。"))
+            .method("clear"_str, &stdlib::arrayErase, api::signature({}, "void", "清空元素。"))
             .method("erase"_str, &stdlib::arrayErase, api::signature({}, "void", "清空元素。"))
             .method("reverse"_str, &stdlib::arrayReverse, api::signature({}, "void", "原地反转元素顺序。"))
             .method("join"_str, &stdlib::arrayJoin,
@@ -107,6 +115,65 @@ namespace cial::stdlib {
         }
     } // namespace
 
+    Value arrayInsert(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+        auto *arr = asArray(thisObj);
+        if(argCount < 2)
+            return Value{};
+        auto index = static_cast<i64>(args[0].asInteger().unwrap());
+        const auto size = static_cast<i64>(arr->elements.size());
+        if(index < 0)
+            index += size;
+        if(index < 0 || index > size)
+            throw std::runtime_error("array insert index out of range");
+        arr->elements.insert(arr->elements.begin() + index, args[1]);
+        return Value{};
+    }
+
+    Value arrayRemove(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+        auto *arr = asArray(thisObj);
+        if(argCount < 1)
+            return Value{ Integer{ 0 } };
+        const bool eraseAll = argCount < 2 || args[1].asBool();
+        const Value target = args[0];
+        i64 removed = 0;
+        for(auto it = arr->elements.begin(); it != arr->elements.end();) {
+            if(it->equals(target)) {
+                it = arr->elements.erase(it);
+                ++removed;
+                if(!eraseAll)
+                    break;
+            } else {
+                ++it;
+            }
+        }
+        return Value{ Integer{ static_cast<Integer>(removed) } };
+    }
+
+    Value arrayFind(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+        auto *arr = asArray(thisObj);
+        if(argCount < 1)
+            return Value{ Integer{ -1 } };
+        i64 start = argCount >= 2 ? static_cast<i64>(args[1].asInteger().unwrap()) : 0;
+        const auto size = static_cast<i64>(arr->elements.size());
+        if(start < 0)
+            start += size;
+        if(start < 0)
+            start = 0;
+        for(i64 i = start; i < size; ++i) {
+            if(arr->elements[static_cast<size_t>(i)].equals(args[0]))
+                return Value{ Integer{ static_cast<Integer>(i) } };
+        }
+        return Value{ Integer{ -1 } };
+    }
+
+    Value arrayAdd(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+        auto *arr = asArray(thisObj);
+        if(argCount < 1)
+            return Value{ Integer{ static_cast<Integer>(arr->elements.size()) - 1 } };
+        arr->elements.push_back(args[0]);
+        return Value{ Integer{ static_cast<Integer>(arr->elements.size()) - 1 } };
+    }
+
     Value arrayPush(VM *, const Value &thisObj, const size_t argCount, Value *args) {
         auto *arr = asArray(thisObj);
         for(size_t i = 0; i < argCount; ++i)
@@ -137,33 +204,6 @@ namespace cial::stdlib {
         Value front = arr->elements.front();
         arr->elements.erase(arr->elements.begin());
         return front;
-    }
-
-    Value arrayInsert(VM *, const Value &thisObj, const size_t argCount, Value *args) {
-        auto *arr = asArray(thisObj);
-        if(argCount < 1)
-            throw std::runtime_error("Array.insert expects an index");
-        const auto idx = static_cast<i64>(args[0].isVoid() ? 0 : args[0].asInteger().unwrap());
-        auto pos = idx < 0 ? arr->elements.size() : static_cast<size_t>(idx);
-        if(pos > arr->elements.size())
-            pos = arr->elements.size();
-        for(size_t i = 1; i < argCount; ++i)
-            arr->elements.insert(arr->elements.begin() + static_cast<i64>(pos + i - 1), args[i]);
-        return Value{ Integer{ static_cast<Integer>(arr->elements.size()) } };
-    }
-
-    Value arrayRemove(VM *, const Value &thisObj, const size_t argCount, Value *args) {
-        auto *arr = asArray(thisObj);
-        if(argCount < 1)
-            throw std::runtime_error("Array.remove expects an index");
-        const auto idx = static_cast<i64>(args[0].isVoid() ? 0 : args[0].asInteger().unwrap());
-        const auto n = static_cast<i64>(arr->elements.size());
-        if(idx < -n || idx >= n)
-            throw std::runtime_error("Array.remove: index out of range");
-        const size_t pos = idx < 0 ? static_cast<size_t>(n + idx) : static_cast<size_t>(idx);
-        Value removed = arr->elements[pos];
-        arr->elements.erase(arr->elements.begin() + static_cast<i64>(pos));
-        return removed;
     }
 
     void arrayErase(VM *, const Value &thisObj, size_t) { asArray(thisObj)->elements.clear(); }

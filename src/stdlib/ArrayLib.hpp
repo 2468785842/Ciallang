@@ -15,6 +15,12 @@ namespace cial::stdlib {
 
     void registerArrayLib(Context &context);
 
+    // add(item)：尾部追加一个元素并返回它的索引（TJS2 Array.add）
+    Value arrayAdd(VM *vm, const Value &thisObj, size_t argCount, Value *args);
+
+    // find(item, start)：返回首次出现的下标，找不到为 -1
+    Value arrayFind(VM *vm, const Value &thisObj, size_t argCount, Value *args);
+
     // push(...values)：尾部追加，返回新 count
     Value arrayPush(VM *vm, const Value &thisObj, size_t argCount, Value *args);
 
