@@ -85,13 +85,15 @@ namespace cial {
 
                 // 初始化当前类的默认属性
                 assert(currentClass->meta->arity == 0);
-                Function init{ currentClass->meta->initDefaultVal };
-                init.thisObj = dataObject;
-                vmState.allocCallFrame(init.meta);
-                auto *currentCallFrame = vmState.curFrame();
-                currentCallFrame->setThisObj(Value{ init.thisObj });
-                // run 执行到帧结束（Ret 或代码耗尽）时自行释放该帧
-                vmState.run();
+                if(currentClass->meta->initDefaultVal) {
+                    Function init{ currentClass->meta->initDefaultVal };
+                    init.thisObj = dataObject;
+                    vmState.allocCallFrame(init.meta);
+                    auto *currentCallFrame = vmState.curFrame();
+                    currentCallFrame->setThisObj(Value{ init.thisObj });
+                    // Native bases may have no script field initializer.
+                    vmState.run();
+                }
 
                 // 标记为已处理
                 visited.insert(currentClass);
@@ -268,11 +270,21 @@ namespace cial {
         return true;
     }
 
-    void DataObject::setProp(const Atom a, const Value &v) { _props[a] = v; }
+    void DataObject::setProp(const Atom a, const Value &v) {
+        if(!_props.contains(a) && _nativeBase && _nativeBase->hasProp(a)) {
+            _nativeBase->setProp(a, v);
+            return;
+        }
+        _props[a] = v;
+    }
 
     // 仅删除实例自有成员；类定义的方法/属性不删（与 TJS2 delete 语义一致：
     // delete 只作用于对象自身添加的成员）
-    bool DataObject::delProp(const Atom a) { return _props.erase(a) > 0; }
+    bool DataObject::delProp(const Atom a) {
+        if(_props.erase(a))
+            return true;
+        return _nativeBase && _nativeBase->delProp(a);
+    }
 
     Value DataObject::getProp(const Atom a) {
 
@@ -306,6 +318,9 @@ namespace cial {
             }
         }
 
+        if(_nativeBase && _nativeBase->hasProp(a))
+            return _nativeBase->getProp(a);
+
         throw std::runtime_error("in data object Not found property");
     }
 
@@ -335,6 +350,9 @@ namespace cial {
                 }
             }
         }
+
+        if(_nativeBase && _nativeBase->hasProp(a))
+            return true;
 
         return false;
     }

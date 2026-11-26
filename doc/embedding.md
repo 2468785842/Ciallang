@@ -264,3 +264,12 @@ payload trace、接收者保活和活动 getter 自替换回收。
 运行期栈由 `VMState::fault().frames` 提供（`src/vm/VMState.hpp`）：按故障帧到外层调用者排列，包含函数名、源码身份、0 基行列、`hasLocation`、`kind` 和只读正文快照。字段是独立值，不借用 Chunk/FuncMeta/Atom；可在异常展开和 GC 后复制/保留。`valid` 仅表示首帧有位置，`frames` 非空但 `valid == false` 表示仍可查看无源码的栈。最多 `maxFaultFrames`（64）帧，`truncated`/`tailFramesOmitted` 表示降级，`NativeBoundary` 表示未捕获 C++ 调用链。宿主哨兵转交 `ScriptExceptionCarrier` 时保留首次故障，脚本 catch 和新一轮顶层执行清理元数据；脚本重新 throw 时建立新栈。捕获只读取帧、原始 Atom 名与行映射，不访问异常对象成员或执行脚本。
 
 getter 的同步哨兵按 VMState 惰性缓存，嵌套访问复用同一份已编码的空 Chunk，各帧拥有独立寄存器窗口；仅含 void 常量，不持有脚本对象。getter 返回或抛错后窗口均回收，不向调用者遗留返回槽（`src/types/Property.hpp`、`src/vm/VMState.cpp`，`tests/diagnostics_test.cpp` 的池顶回归）。
+
+
+## 原生基类成员面
+
+`types/Class.hpp` 的 `DataObject::setNativeBase(Object*)` 为嵌入适配层提供原生基类成员面。
+成员面参与实例的 GC 标记；读取先查脚本自有字段与方法，再查脚本继承方法，最后查原生成员。
+写入已存在的原生成员调用其 `setProp`，脚本自有字段继续遮蔽原生同名字段；删除也保持同一成员面。
+此入口不复制原生对象，不改变脚本实例身份，也不自动实现宿主的原生实例/构造协议。
+外部 `ClassObject` 可以提供没有脚本字段初始化器的元数据，继承初始化会跳过该空初始化器。

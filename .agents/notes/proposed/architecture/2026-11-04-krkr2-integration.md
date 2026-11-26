@@ -12,7 +12,7 @@ Status: proposed
 - 接入说明定义了阶段划分与完成标准：目标宿主在相同资源与脚本下通过验收，
   且能切回原 TJS2 差分；单元测试、fixture 匹配与 SDK 链接各自证明各自范围，
   不单独构成"核心可替换"。
-- 各阶段均未开始实现。
+- 2026-11-26 宿主开始接入，原生基类成员面已实现并做 SDK 范围验证；整体替换尚未完成。
 
 ## 建议下一步
 
@@ -38,3 +38,18 @@ Status: proposed
 
 GC 与引用计数边界、一次 Operation 派发和异常转换是最易出兼容缺陷的位置；
 阶段 4 之前不修改目标仓库的默认构建行为。
+
+
+## 2026-11-26 原生基类成员面
+
+宿主基线 `krkr2 69368ab`，Ciallang 起始提交 `1dfe555ef2ea81f066047b26e93e0aefad58b3eb`。
+`DataObject::setNativeBase` 保存 GC 可见的成员面，脚本字段/方法优先，原生成员仍在原对象上读写；
+`instanceOf` 接受已初始化基类和原生成员面的类身份。外部原生类可省略脚本字段初始化器。
+
+通过宿主忽略目录中的独立 CMake 驱动编译本仓库库和已登记的 `tests/sdk_test.cpp`，
+运行 `[sdk]`：6 用例、38 断言通过，CTest `CiallangSDK` 1/1 通过。
+Windows MSVC 19.44、Debug、动态 Debug CRT、JIT 关闭；依赖来自宿主 vcpkg SDK。
+命令：`cmake --build out/ciallang-native-probe/build --parallel 2`；
+`ctest --test-dir out/ciallang-native-probe/build --output-on-failure --no-tests=error`。
+宿主侧日志为 `out/ciallang-native-*.log`。未运行完整语言测试、Linux 或真实游戏；
+该结果仅证明 SDK 原生基类入口，不代表 TJS 分派桥或 KAG 已完成。

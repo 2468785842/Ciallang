@@ -96,9 +96,16 @@ namespace cial {
 
         [[nodiscard]] ClassObject *klass() const noexcept { return _class; }
 
+        // A host-backed base contributes members without changing script
+        // instance identity. The facet is a GC edge owned by this instance.
+        void setNativeBase(Object *base) noexcept { _nativeBase = base; }
+        [[nodiscard]] Object *nativeBase() const noexcept { return _nativeBase; }
+
         void markChildren() noexcept override {
             if(_class)
                 _class->marked();
+            if(_nativeBase)
+                _nativeBase->marked();
 
             for(auto &v : _props | std::views::values) {
                 if(v.isObject() && !v.isNull()) {
@@ -111,7 +118,10 @@ namespace cial {
             }
         }
 
-        bool instanceOf(const Atom a) override { return a == _class->meta->className; }
+        bool instanceOf(const Atom a) override {
+            return a == _class->meta->className || _superClass.contains(a) ||
+                (_nativeBase && _nativeBase->instanceOf(a));
+        }
 
         void setProp(Atom a, const Value &v) override;
 
@@ -167,6 +177,7 @@ namespace cial {
         Map<Atom, Value> _props{};
         Map<Atom, ClassObject *> _superClass{};
         ClassObject *_lastSuperClass{};
+        Object *_nativeBase{};
     };
 
     class GlobalObject : public ClassObject {

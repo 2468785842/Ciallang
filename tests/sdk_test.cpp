@@ -2,6 +2,7 @@
 
 #include "Binding.hpp"
 #include "cial/Engine.hpp"
+#include "types/Class.hpp"
 #include "types/Dictionary.hpp"
 
 using namespace cial;
@@ -89,4 +90,73 @@ TEST_CASE("GC traces null in class properties and native receivers", "[sdk][gc]"
     REQUIRE_FALSE(expression.isFailed());
     REQUIRE(isNull->asBool());
     REQUIRE(engine.vm().callValue(Value{ native.get() }, 0, nullptr).asInteger().unwrap() == 42);
+}
+
+
+TEST_CASE("SDK native base facets retain identity and survive collection", "[sdk][gc]") {
+    Engine engine;
+    Common::Result declaration;
+    auto ignored = engine.execute("class C { var own = 3; function C() {} } var c = new C();", declaration);
+    REQUIRE_FALSE(declaration.isFailed());
+    Common::Result expression;
+    auto instance = engine.execute("c", expression, "host://facet", true);
+    REQUIRE_FALSE(expression.isFailed());
+    auto *object = dynamic_cast<DataObject *>(instance->requireObject());
+    REQUIRE(object);
+    auto &runtime = engine.runtime();
+    const auto external = runtime.atomTable.intern("external"_str);
+    const auto own = runtime.atomTable.intern("own"_str);
+    {
+        auto facet = runtime.create<Dictionary>();
+        facet->setProp(external, Value{ Integer{ 41 } });
+        facet->setProp(own, Value{ Integer{ 99 } });
+        object->setNativeBase(facet.get());
+    }
+    runtime.markSweep.collect([&] { runtime.collectAllMark(); });
+    Common::Result read;
+    auto value = engine.execute("c.external += 1;", read);
+    REQUIRE_FALSE(read.isFailed());
+    REQUIRE(object->nativeBase()->getProp(external).asInteger().unwrap() == 42);
+    REQUIRE(object->getProp(own).asInteger().unwrap() == 3);
+    REQUIRE(object->delProp(external));
+    REQUIRE_FALSE(object->hasProp(external));
+}
+
+
+TEST_CASE("SDK native class bases may omit script field initializers", "[sdk]") {
+    class HostBase final : public ClassObject {
+    public:
+        HostBase(ClassMeta *metadata, Runtime *runtime) : ClassObject(metadata, runtime) {}
+        void call(vm::VMState &state, u32 result, size_t) override {
+            auto *instance = state.curFrame()->thisData;
+            if(!instance)
+                throw std::runtime_error("Native base requires an instance");
+            instance->setSuperClass(meta->className, this);
+            state.regRef(static_cast<u16>(result)) = Value{ instance };
+        }
+        Value getProp(Atom name) override {
+            if(name == meta->className)
+                return Value{ this };
+            return ClassObject::getProp(name);
+        }
+    };
+    Engine engine;
+    auto &runtime = engine.runtime();
+    auto metadata = runtime.create<ClassMeta>(runtime.atomTable.intern("HostBase"_str), 0);
+    auto base = runtime.create<HostBase>(metadata.get(), &runtime);
+    engine.context().registerGlobal("HostBase"_str, Value{ base.get() });
+    Common::Result result;
+    auto ignored =
+        engine.execute("class Child extends HostBase { var value = 42; function Child() { super.HostBase(); } }"
+                       "var child = new Child();",
+                       result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto value = engine.execute("child.value", expression, "host://native-base", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 42);
+    Common::Result check;
+    auto inherited = engine.execute("child instanceof \"HostBase\"", check, "host://native-base", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(inherited->asBool());
 }
