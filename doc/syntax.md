@@ -21,6 +21,9 @@
 | 正则字面量 `/re/flags` | 与除法 `/` 的歧义由语法状态消解（`SetStartOfRegExp`，tjs.y/词法配合） | ✅（lexer 按前 token 判别；flags g/i 生效，`l` 忽略——对齐 TJS2） |
 | 保留字 | `var const if else while do for continue break switch case default function return class extends property setter getter try catch throw debugger new invalidate isvalid delete typeof void null true false global this super int real string incontextof instanceof in` 等 | 词法层 ✅ |
 
+调用实参及匿名函数体内的注释不影响实参边界；行注释后的 LF/CRLF 与缩进均按空白处理。
+实现见 `src/parser/Parser.cpp` 的 `lookAhead`，回归见 `tests/sdk_test.cpp` 的 callback comments 用例。
+
 ## 2. 预处理（条件编译）
 
 原版指令（`tjsLex.cpp:1023-1070`，`tjsCompileControl.h` + `tjspp.y` 表达式求值）：

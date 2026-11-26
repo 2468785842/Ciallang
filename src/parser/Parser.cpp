@@ -238,20 +238,9 @@ namespace cial::syntax {
                 break;
 
             if(token->type() == TokenType::LineComment || token->type() == TokenType::BlockComment) {
-                Token ignoreToken;
-                _lexer.takeOverToken(ignoreToken);
+                // 深前视时队首是尚未消费的实参；注释是 next() 刚追加的队尾。
+                _lexer.discardLastToken();
             }
-        }
-        // 注释可能已经落在缓冲中（例如上一次 lookAhead 预填充留下的行注释）：
-        // 只跳过新读到的注释会让 peek(1) 看到注释 token，表达式解析随即报
-        // "unable prefix parse for token 'line_comment'"。丢弃队首全部注释。
-        while(_lexer.tokenSize() > 0) {
-            Token *front{ nullptr };
-            _lexer.peekToken(front);
-            if(front->type() != TokenType::LineComment && front->type() != TokenType::BlockComment)
-                break;
-            Token ignoreToken;
-            _lexer.takeOverToken(ignoreToken);
         }
         // 须能供给 count 个才算成功：EOF 时 buffer 不足 count（旧判据 != 0
         // 会虚报成功，深前视的调用方 peekTokenAt(count) 越界读出垃圾 token）

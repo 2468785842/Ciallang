@@ -180,6 +180,121 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK parses comments inside loops after multi-line calls", "[sdk]") {
+    const char *cases[] = {
+        // japanese comment in loop
+        R"(function f(select, left, i, self) {
+  for (var i=0; i<selects.count;i++) {
+    select.setPos(left + i * self.buttonWidth + ((self.buttonWidth - select.width) / 2),
+                  left);
+    // Ｙ座標が大きいほうが上、左にいるほうが上
+    select.absolute = 3;
+  }
+})",
+        // commented-out call with quotes and commas
+        R"(function f(select, left, i, self) {
+  for (var i=0; i<selects.count;i++) {
+    select.setPos(left, left);
+    //dm("表示:" + select.left  +"," + select.top);
+    select.absolute = 3;
+  }
+})",
+        // both comments exactly as in MapSelectLayer
+        R"(function f(select, left, i, self) {
+  for (var i=0; i<selects.count;i++) {
+    var select = selects[i];
+    select.setPos(left + i * self.buttonWidth + ((self.buttonWidth - select.width) / 2),
+                  left);
+    // Ｙ座標が大きいほうが上、左にいるほうが上
+    select.absolute = 3;
+    select.visible = true;
+    //dm("表示:" + select.left  +"," + select.top);
+  }
+})",
+    };
+    for(auto *code : cases) {
+        Engine engine;
+        Common::Result result;
+        auto ignored = engine.execute(code, result);
+        INFO(code);
+        for(const auto &message : result.messages())
+            UNSCOPED_INFO(message.message());
+        REQUIRE_FALSE(result.isFailed());
+    }
+}
+
+TEST_CASE("SDK preserves call arguments when looking ahead across callback comments", "[sdk]") {
+    const char *cases[] = {
+        "f(0//\n);",
+        "f(0/**/);",
+        "f(function(){//\n});",
+        "f(function(){/**/});",
+        "f(function(){/* outer /* nested */ comment */});",
+        "f(function(){\r\n\t// comment\r\n});",
+        "f(function(){/**//**/return 42;}, 7);",
+        "f(function(){return g(/**/function(){//\nreturn 42;});}, 7);",
+    };
+    for(const auto *code : cases) {
+        Engine engine;
+        Common::Result result;
+        auto ignored = engine.execute("var calls = 0; function f(callback, extra) { calls++; }"
+                                      "function g(callback) { return callback(); }",
+                                      result);
+        REQUIRE_FALSE(result.isFailed());
+        Common::Result call;
+        auto value = engine.execute(code, call, "host://callback-comments", false);
+        INFO(code);
+        for(const auto &message : call.messages())
+            UNSCOPED_INFO(message.message());
+        CHECK_FALSE(call.isFailed());
+        if(!call.isFailed())
+            REQUIRE(engine.vm().getGlobal<Integer>("calls"_str).get() == 1);
+    }
+}
+
+TEST_CASE("SDK parses a class method mixing lookahead comments and omitted args", "[sdk]") {
+    // Shape of a real KAG method: inline function argument, comments between
+    // statements and a trailing scope argument.
+    const char *code = R"(class B { }
+class C extends B {
+    function start(parent, absolute) {
+        this.parent = parent;
+        var posall = %[];
+        for (var i=0; i<selects.count;i++) {
+            var select = selects[i];
+            if (posall[select.pos] === void) {
+                posall[select.pos] = [];
+            }
+            posall[select.pos].add(select);
+        }
+        foreach(posall, function(posname,selects,posall,self) {
+
+            var pos = self.positions[posname];
+            if (pos !== void) {
+
+                // adjust placement
+                var left = pos.left - (selects.count * self.buttonWidth) / 2;
+                for (var i=0; i<selects.count;i++) {
+                    var select = selects[i];
+                    select.setPos(left + i * self.buttonWidth + ((self.buttonWidth - select.width) / 2),
+                                  pos.top - select.height / 2);
+                    // comment inside the loop
+                    select.absolute = pos.top * 1000 + select.left;
+                    //dm("display:" + select.left  +"," + select.top);
+                }
+            }
+        },this);
+        visible = true;
+    }
+})";
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute(code, result, "host://kag-method", false);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+}
+
 TEST_CASE("SDK ignores buffered comments between statements", "[sdk]") {
     Engine engine;
     Common::Result result;

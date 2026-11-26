@@ -83,6 +83,13 @@ namespace cial::syntax {
 
         bool takeOverToken(Token &token);
 
+        // 丢弃刚由 next() 追加的 token，保留此前缓冲的前视 token。
+        void discardLastToken() {
+            assert(!_tokens.empty());
+            delete _tokens.back();
+            _tokens.pop_back();
+        }
+
         [[nodiscard]] bool hasNext() const;
 
         [[nodiscard]] bool incomplete() const noexcept { return _incomplete; }
