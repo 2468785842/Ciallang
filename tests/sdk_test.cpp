@@ -180,6 +180,19 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK treats keywords after a dot as member names", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var holder = %[]; holder.class = \"toggle\";", result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto value = engine.execute("holder.class", expression, "host://keyword-member", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "toggle");
+}
+
 TEST_CASE("SDK global member reads return void for missing names", "[sdk]") {
     Engine engine;
     Common::Result result;

@@ -17,6 +17,7 @@
 #include <bit>
 #include <fmt/format.h>
 #include <stdexcept>
+#include <utility>
 #include "common/UTF16.hpp"
 
 #include "OperatorTrie.hpp"
@@ -239,6 +240,9 @@ namespace cial::syntax {
                         r = numberConstVal(token);
                     } else {
                         r = matchOperator(token);
+                        // 点号后的关键字必须当成员名（TJS2 SetNextIsBareWord）
+                        if(r && token->type() == TokenType::Dot)
+                            _nextIsBareWord = true;
                     }
                     patchTokenLoc(*token, start, _sourceFile.pos());
                     return r;
@@ -903,10 +907,16 @@ namespace cial::syntax {
 #undef LIST_TO_TOKEN_PAIR
         };
 
+        // 点号后的位置按裸标识符处理：obj.class 等写法在 TJS2 词法中
+        // 由 SetNextIsBareWord 把关键字降级为普通成员名。
+        const bool bareWord = std::exchange(_nextIsBareWord, false);
+
         // get keyword
-        if(const auto it = Keywords.find(name); it != Keywords.end()) {
-            token = makeToken(it->second);
-            return;
+        if(!bareWord) {
+            if(const auto it = Keywords.find(name); it != Keywords.end()) {
+                token = makeToken(it->second);
+                return;
+            }
         }
 
         token = makeToken(TokenType::Identifier, String{ name });

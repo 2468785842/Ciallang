@@ -160,6 +160,10 @@ namespace cial::syntax {
         // 最近一次产出的有效 token 类型（正则字面量判据用；注释不更新）
         TokenType _lastTokenType{ TokenType::None };
 
+        // 点号后的关键字按裸标识符处理（TJS2 SetNextIsBareWord）：
+        // obj.class / obj.function 等成员名在旧脚本中是合法写法。
+        bool _nextIsBareWord{};
+
         bool templateStringConstVal(Token *&token);
 
         bool parseNonDecimalNumber(Token *&token, std::stringstream &, i8 (*)(char), i8);
