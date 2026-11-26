@@ -180,6 +180,25 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK global member reads return void for missing names", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var present = 7;", result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto missing = engine.execute("global.absent", expression, "host://global-miss", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(missing->isVoid());
+    Common::Result probe;
+    auto typeName = engine.execute("typeof global.absent", probe, "host://global-typeof", true);
+    REQUIRE_FALSE(probe.isFailed());
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "void");
+    Common::Result present;
+    auto value = engine.execute("global.present", present, "host://global-hit", true);
+    REQUIRE_FALSE(present.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 7);
+}
+
 TEST_CASE("SDK dictionary index reads return void for missing keys", "[sdk]") {
     Engine engine;
     Common::Result result;

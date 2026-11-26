@@ -199,7 +199,9 @@ namespace cial {
         Value getProp(const Atom a) override {
             if(const auto it = _props.find(a); it != _props.end())
                 return it->second;
-            throw std::runtime_error("in global object Not found property");
+            // TJS2 的属性读取未命中返回 void（PropHit 失败后 TJSDefaultPropGet 的
+            // 结果），KAG 大量依赖 typeof global.x / global.x == void 做探测。
+            return Value{};
         }
 
         // delete global.member（旧版 delete 裸标识符降糖到此）：
