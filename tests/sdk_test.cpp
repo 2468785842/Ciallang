@@ -180,6 +180,19 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK joins adjacent string literals like the TJS2 lexer", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute(R"(var text = "first "
+                                  "second";)",
+                                  result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto value = engine.execute("text", expression, "host://adjacent-strings", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "first second");
+}
+
 TEST_CASE("SDK prefix increment updates object and class members", "[sdk]") {
     Engine engine;
     Common::Result result;

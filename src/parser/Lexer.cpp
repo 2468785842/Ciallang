@@ -1144,6 +1144,22 @@ namespace cial::syntax {
             }
 
             if(ch == delimiter) {
+                // TJS2 词法把被空白分隔的同引号字符串合并为一个常量
+                // （tjsLex.cpp 的 'A' 'B' -> 'AB'）：旧脚本依赖跨行书写长文本。
+                // 仅普通字符串启用；模板字符串的分段由模板状态机管理。
+                if(!tmplStrCtx.active) {
+                    const size_t afterClose = _sourceFile.pos();
+                    i32 nextCh = read(true);
+                    if(nextCh == delimiter) {
+                        continue;
+                    }
+                    if(nextCh == runeEof) {
+                        _sourceFile.seek(afterClose);
+                        strPsState = TemplateStringContext::State::Delimiter;
+                        break;
+                    }
+                    _sourceFile.seek(afterClose);
+                }
                 strPsState = TemplateStringContext::State::Delimiter;
                 break;
             }
