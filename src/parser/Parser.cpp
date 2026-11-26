@@ -1350,7 +1350,10 @@ namespace cial::syntax {
     }
 
     ExprNode *TernaryInfixParser::parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const {
-        const auto expr1 = parser->parseExpression(r, true);
+        // tjs.y: cond_expr "?" cond_expr ":" cond_expr —— 三元两侧都是 cond_expr，
+        // 不含逗号表达式。允许逗号会把 %[ a: c ? x : y, b: z ] 的下一对键值吞进
+        // else 分支（旧脚本的字典字面量依赖此边界）。
+        const auto expr1 = parser->parseExpression(r, false);
         if(!expr1) {
             if(!r.isFailed())
                 parser->error(r, "expected expression left", *token, "parse.invalid-expression");
@@ -1361,7 +1364,7 @@ namespace cial::syntax {
             return nullptr;
         }
 
-        const auto expr2 = parser->parseExpression(r, true);
+        const auto expr2 = parser->parseExpression(r, false);
 
         if(!expr2) {
             if(!r.isFailed())

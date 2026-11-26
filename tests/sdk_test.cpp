@@ -180,6 +180,27 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK parses nested dictionary literals with conditional values", "[sdk]") {
+    const char *cases[] = {
+        "var v = true; var d = %[ a: %[ b: 1 ] ];",
+        "var v = true; var d = %[ a: %[ b: 1, c: 2 ] ];",
+        "var v = true; var d = %[ a: 1, b: 2 ];",
+        "var v = true; var d = %[ a: v ? 255 : 0 ];",
+        "var v = true; var d = %[ a: %[ b: v ? 255 : 0 ] ];",
+        "var v = true; var d = %[ a: %[ b: 1, c: v ? 255 : 0 ] ];",
+        "var v = true; var d = %[ a: %[ h: 1, v: v ? 255 : 0, t: 3 ] ];",
+    };
+    for(auto *code : cases) {
+        Engine engine;
+        Common::Result result;
+        auto ignored = engine.execute(code, result);
+        INFO(code);
+        for(const auto &message : result.messages())
+            UNSCOPED_INFO(message.message());
+        REQUIRE_FALSE(result.isFailed());
+    }
+}
+
 TEST_CASE("SDK treats keywords after a dot as member names", "[sdk]") {
     Engine engine;
     Common::Result result;
