@@ -2253,7 +2253,7 @@ namespace cial::vm {
                 regs[r3] = arr->elements[pos];
                 return DispatchRet::Continue;
             }
-            if(dynamic_cast<Dictionary *>(obj.asObject().unwrap()) != nullptr) {
+            if(auto *dict = dynamic_cast<Dictionary *>(obj.asObject().unwrap())) {
                 Value key = idx;
                 if(key.isVoid()) {
                     throw std::runtime_error("dictionary key is void");
@@ -2262,7 +2262,12 @@ namespace cial::vm {
                     throw std::runtime_error("dictionary key must be convertible to string");
                 }
                 const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
-                regs[r3] = obj.requireObject()->getProp(atom);
+                // TJS2 的字典下标读取未命中时返回 void（archive_exists[name] 等
+                // 存在性探测依赖它），不缺省抛异常。
+                if(const auto it = dict->members.find(atom); it != dict->members.end())
+                    regs[r3] = it->second;
+                else
+                    regs[r3] = Value{};
                 return DispatchRet::Continue;
             }
             // 其余对象：成员名访问
