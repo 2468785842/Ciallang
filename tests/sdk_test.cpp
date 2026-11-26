@@ -180,6 +180,24 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK ignores buffered comments between statements", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute(R"(function move(a, b) { return a + b; }
+var total = move(1,
+                 2);
+// comment before the next statement
+total = total + 1;)",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto value = engine.execute("total", expression, "host://buffered-comment", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 4);
+}
+
 TEST_CASE("SDK evaluates the isvalid suffix on any expression", "[sdk]") {
     Engine engine;
     Common::Result result;
