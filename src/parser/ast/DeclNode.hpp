@@ -66,6 +66,8 @@ namespace cial::syntax {
         Vec<const VarDeclNode *> varDeclVec{};
         Vec<PropertyDeclNode *> propertyDeclVec{};
         Vec<FunctionDeclNode *> funcDeclVec{};
+        // 类体语句与字段初始化一起按源码序在实例上执行（tjs.y class_def -> block）。
+        Vec<const StmtNode *> statements{};
 
         ClassDeclNode() = delete;
 

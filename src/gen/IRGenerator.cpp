@@ -1197,11 +1197,11 @@ namespace cial::inter {
 
         beginScope();
 
-        // 成员注册按源码位置排序：AST 把类体拆成 funcDecl/propertyDecl/varDecl
-        // 三个向量，源序在 AST 层被拆散（IRGen 原先按 方法→property→var 分组注册）。
+        // 成员注册按源码位置排序：AST 把类体拆成声明与语句的多个向量，
+        // 源序在 AST 层被拆散（IRGen 原先按 方法→property→var 分组注册）。
         // 成员枚举顺序脚本可观察（成员枚举/反编译渲染），对齐 TJS2 按源码序注册；
         // 字段初始化（initDefaultVal）的发射顺序随之变为源码序
-        enum class MemberKind : u8 { Method, Prop, Var };
+        enum class MemberKind : u8 { Method, Prop, Var, Statement };
         struct MemberOrder {
             u32 line{};
             u32 column{};
@@ -1218,15 +1218,26 @@ namespace cial::inter {
         for(size_t i = 0; i < node->varDeclVec.size(); ++i)
             memberOrder.push_back({ node->varDeclVec[i]->location.start().line,
                                     node->varDeclVec[i]->location.start().column, MemberKind::Var, i });
+        for(size_t i = 0; i < node->statements.size(); ++i)
+            memberOrder.push_back({ node->statements[i]->location.start().line,
+                                    node->statements[i]->location.start().column, MemberKind::Statement, i });
         std::sort(memberOrder.begin(), memberOrder.end(), [](const MemberOrder &a, const MemberOrder &b) {
             return a.line != b.line ? a.line < b.line : a.column < b.column;
         });
 
         auto gen = IRGenerator{ _r, _rt, _sourceFile, _optimize };
         gen.makeVirtualGlobalScope();
+        gen.useScriptContext(); // 类体的裸名字解析和赋值以正在初始化的实例为接收者。
 
         for(const auto &order : memberOrder) {
             switch(order.kind) {
+                case MemberKind::Statement: {
+                    OptReg ignoreReg{};
+                    node->statements[order.index]->generateBytecode(&gen, ignoreReg);
+                    if(_r.isFailed())
+                        return;
+                    break;
+                }
                 case MemberKind::Method: {
                     const auto *funcDeclNode = node->funcDeclVec[order.index];
                     const auto funName = getAtomFromToken(funcDeclNode->token);

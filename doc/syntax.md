@@ -143,6 +143,7 @@ class 类名 extends 父类1, 父类2 … {   // 多继承，后面的覆盖前�
 ```
 
 - 语义要点（TJS2 特有，Ciallang 以 29 个类测试固化）：
+  - 类体允许普通语句，例如字段声明后的 `wwFollowing += wwFollowingWeak;`；语句与字段初始化按源码序在每个新实例上执行，早于构造函数。实现见 `ClassDeclNode::statements`、`Parser.cpp` 的 `ClassDeclParser` 与 `IRGenerator.cpp` 的类初始化生成；内联回归见 `tests/sdk_test.cpp` 的 class body statements 用例。
   - 成员解析走 **slot 链**（实例字段 → 本类 → 父类链），`super` 显式跨层；
   - 方法访问按对象绑定 this（字节码侧经闭包 objthis，本项目经 `DataObject::getProp` 克隆绑定）；
   - 显式 `invalidate obj` 同步调用 `finalize`；不可达对象由 GC 排队，在 VM 安全点执行终结回调。

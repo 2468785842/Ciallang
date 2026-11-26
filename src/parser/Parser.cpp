@@ -840,7 +840,12 @@ namespace cial::syntax {
                 continue;
             }
 
-            parser->error(r, "class member expect function or var", *stmt);
+            if(auto *statement = dynamic_cast<StmtDeclNode *>(stmt)) {
+                classDeclNode->statements.push_back(statement->statement);
+                continue;
+            }
+
+            parser->error(r, "unsupported class declaration", *stmt);
             return nullptr;
         }
 

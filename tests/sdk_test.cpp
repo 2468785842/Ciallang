@@ -531,3 +531,41 @@ TEST_CASE("SDK prefix increment updates object and class members", "[sdk]") {
     REQUIRE_FALSE(final.isFailed());
     REQUIRE(after->asInteger().unwrap() == 6);
 }
+
+TEST_CASE("SDK executes class body statements before guarded finalizers", "[sdk]") {
+    // HistoryLayer.tjs: a class-body expression precedes the guarded finalizer.
+    const char *code = R"(var initializations = 0;
+class H {
+    var wwFollowing = "a";
+    var wwFollowingWeak = "b";
+    wwFollowing += wwFollowingWeak;
+    var after = wwFollowing;
+    global.initializations++;
+    var prevPageButton = void;
+    var nextPageButton = void;
+    var closeButton = void;
+    function H() { this.after += "c"; }
+    function finalize() {
+        invalidate prevPageButton if prevPageButton !== void;
+        invalidate nextPageButton if nextPageButton !== void;
+        invalidate closeButton if closeButton !== void;
+    }
+}
+var before = initializations;
+var first = new H();
+var second = new H();
+first.finalize();
+second.finalize();
+var observed = [before, initializations, first.wwFollowing, first.after,
+                second.wwFollowing, second.after].join(",");)";
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute(code, result, "host://class-body-statement", false);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    auto observed = engine.execute("observed", expression, "host://class-body-result", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(observed->asString().unwrap()->toStdStr() == "0,2,ab,abc,ab,abc");
+}
