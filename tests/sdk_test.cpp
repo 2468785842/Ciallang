@@ -532,6 +532,19 @@ TEST_CASE("SDK prefix increment updates object and class members", "[sdk]") {
     REQUIRE(after->asInteger().unwrap() == 6);
 }
 
+TEST_CASE("SDK parses a qualified base class expression", "[sdk]") {
+    // tjs.y:464-477 的 class_extender 接受 expr_no_comma；KAG 写
+    // `class BaseConductor extends global.BaseConductorExtendClass`。
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Root { }"
+                                  "class Child extends global.Root { function Child() {} }",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+}
+
 TEST_CASE("SDK executes class body statements before guarded finalizers", "[sdk]") {
     // HistoryLayer.tjs: a class-body expression precedes the guarded finalizer.
     const char *code = R"(var initializations = 0;

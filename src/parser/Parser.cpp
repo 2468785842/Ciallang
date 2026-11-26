@@ -786,12 +786,27 @@ namespace cial::syntax {
         if(parser->peek(r, TokenType::Extends)) {
             do {
                 parser->consume(r);
-                auto *exprNode = dynamic_cast<IdentifierExprNode *>(parser->parseExpression(r, false));
-                if(!exprNode) {
-                    parser->error(r, "class extends must be identifier", identifier);
+                // tjs.y:464-477 的 class_extender 接受 expr_no_comma。基类最终仍按
+                // 名字在全局查找（ClassMeta::extends 为 Atom 列表），因此允许
+                // `global.Name` 与 `Name` 两种写法：取表达式最右侧的成员名，
+                // 与 TJS2 在该位置按全局名解析的结果一致。
+                auto *expr = parser->parseExpression(r, false);
+                if(!expr) {
+                    parser->error(r, "class extends must be an expression", identifier);
                     return nullptr;
                 }
-                extends.push_back(exprNode);
+                const auto *identifierExpr = dynamic_cast<const IdentifierExprNode *>(expr);
+                if(!identifierExpr) {
+                    if(const auto *dot = dynamic_cast<const BinaryExprNode *>(expr);
+                       dot && dot->token.type() == TokenType::Dot) {
+                        identifierExpr = dynamic_cast<const IdentifierExprNode *>(dot->rhs);
+                    }
+                }
+                if(!identifierExpr) {
+                    parser->error(r, "class extends must name a base class", identifier);
+                    return nullptr;
+                }
+                extends.push_back(const_cast<IdentifierExprNode *>(identifierExpr));
             } while(parser->peek(r, TokenType::Comma));
 
             classDeclNode->extends = std::move(extends);
