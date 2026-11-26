@@ -180,6 +180,22 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK deletes a bare identifier from its receiver scope", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto context = engine.runtime().create<Dictionary>();
+    const Value receiver{ context.get() };
+    auto ignored = engine.execute("var temporary = 42;", result, "host://delete-setup", false, receiver);
+    REQUIRE_FALSE(result.isFailed());
+    const auto atom = engine.runtime().atomTable.intern("temporary"_str);
+    REQUIRE(context->hasProp(atom));
+    Common::Result expression;
+    auto removed = engine.execute("delete temporary", expression, "host://delete", true, receiver);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(removed->asBool());
+    REQUIRE_FALSE(context->hasProp(atom));
+}
+
 TEST_CASE("SDK joins adjacent string literals like the TJS2 lexer", "[sdk]") {
     Engine engine;
     Common::Result result;

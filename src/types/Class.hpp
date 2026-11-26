@@ -202,6 +202,15 @@ namespace cial {
             throw std::runtime_error("in global object Not found property");
         }
 
+        // delete global.member（旧版 delete 裸标识符降糖到此）：
+        // 命中返回是否删除了成员，未命中返回 false，由 DelPropC 写回表达式值。
+        [[nodiscard]] bool delProp(const Atom a) override {
+            const auto erased = _props.erase(a) != 0;
+            if(erased)
+                ++_slotRevision;
+            return erased;
+        }
+
         // 热路径只读访问:命中时零拷贝返回内部槽引用
         [[nodiscard]] const Value *findPropRef(const Atom a) const noexcept {
             if(const auto it = _props.find(a); it != _props.end())

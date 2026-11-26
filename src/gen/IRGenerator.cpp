@@ -513,25 +513,46 @@ namespace cial::inter {
                 break;
             }
             case syntax::TokenType::Delete: {
-                // delete obj.member：仅支持成员访问形式（TJS2 delete 作用于对象成员）
-                const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
-                if(!member || member->token.type() != syntax::TokenType::Dot) {
-                    error("delete expects member access (obj.member)", node->location);
-                    return;
+                // delete obj.member / delete identifier。
+                // 旧版把裸标识符降糖为 this_proxy.member（顶层为 global.member）后
+                // 走同一条删除路径（tjsInterCodeGen.cpp 的 stDelete this/global 分支），
+                // 表达式值为是否删除成功。
+                if(const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
+                   member && member->token.type() == syntax::TokenType::Dot) {
+                    Register objReg{};
+                    if(!expectValue(member->lhs, objReg)) {
+                        return;
+                    }
+                    const auto *identifierExpr = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
+                    if(!identifierExpr) {
+                        error("delete member must be identifier", node->location);
+                        return;
+                    }
+                    // 成员名编译期 Atom 直引
+                    _chunk->emit<DelPropC>(objReg, getAtomFromToken(identifierExpr->token), dst);
+                    optReg = dst;
+                    break;
                 }
-                Register objReg{};
-                if(!expectValue(member->lhs, objReg)) {
-                    return;
+                if(const auto *identifier = dynamic_cast<const syntax::IdentifierExprNode *>(node->rhs)) {
+                    const Atom identifierAtom = getAtomFromToken(identifier->token);
+                    if(resolveLocalVariable(identifierAtom)) {
+                        // 局部变量随作用域结束消失,无成员表可删;TJS2 同样不处理局部槽
+                        _chunk->emit<LoadImm>(dst, 1);
+                        optReg = dst;
+                        break;
+                    }
+                    Register targetReg = allocateRegister();
+                    if(isTopScope())
+                        _chunk->emit<Global>(targetReg);
+                    else
+                        _chunk->emit<This>(targetReg);
+                    _chunk->emit<DelPropC>(targetReg, identifierAtom, dst);
+                    freeRegister(targetReg);
+                    optReg = dst;
+                    break;
                 }
-                const auto *identifierExpr = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
-                if(!identifierExpr) {
-                    error("delete member must be identifier", node->location);
-                    return;
-                }
-                // 成员名编译期 Atom 直引
-                _chunk->emit<DelPropC>(objReg, getAtomFromToken(identifierExpr->token), dst);
-                optReg = dst;
-                break;
+                error("delete expects member access or identifier", node->location);
+                return;
             }
             case syntax::TokenType::Ampersand: {
                 // &obj.member / &identifier（旧版 T_IGNOREPROP/GPDS）：取成员本体，
