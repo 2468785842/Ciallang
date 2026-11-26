@@ -1017,18 +1017,25 @@ namespace cial::syntax {
 
         Vec<ExprNode *> matchCases;
 
-        while(parser->peek(r, TokenType::Case)) {
-            parser->consume(r);
-            auto *node = parser->parseExpression(r, true);
-            if(!node) {
-                parser->error(r, "case expected expression", *token);
-                return nullptr;
+        // tjs.y:483 switch 体内是普通 block，case/default 都是标签语句，无“default
+        // 必须在最后”的限制。这里按标签逐个收集，default 之后的 case 继续归入
+        // default 体（与标签式语义一致）。
+        while(parser->peek(r, TokenType::Case) || parser->peek(r, TokenType::Default)) {
+            const bool isDefault = parser->peek(r, TokenType::Default);
+            Token labelToken{};
+            parser->consume(r, labelToken);
+
+            if(!isDefault) {
+                auto *node = parser->parseExpression(r, true);
+                if(!node) {
+                    parser->error(r, "case expected expression", *token);
+                    return nullptr;
+                }
+                matchCases.push_back(node);
             }
 
-            matchCases.push_back(node);
-
             if(!parser->peek(r, TokenType::Colon)) {
-                parser->error(r, "case expected ':'", *token);
+                parser->error(r, isDefault ? "switch default branch expected ':'" : "case expected ':'", *token);
                 return nullptr;
             }
 
@@ -1046,35 +1053,24 @@ namespace cial::syntax {
                 caseScope->childrens.push_back(declNode);
             }
 
-            if(caseScope->childrens.empty()) {
+            if(!caseScope->childrens.empty())
+                caseScope->location.end(caseScope->childrens.back()->location.end());
+
+            if(isDefault) {
+                // 合并相邻 default 标签（多个 default 标签共享同一段语句）
+                if(!switchNode->defaultBody)
+                    switchNode->defaultBody = caseScope;
+                else
+                    for(auto *child : caseScope->childrens)
+                        switchNode->defaultBody->childrens.push_back(child);
                 continue;
             }
 
-            caseScope->location.end(caseScope->childrens.back()->location.end());
+            if(caseScope->childrens.empty())
+                continue;
 
             switchNode->matches.emplace_back(std::move(matchCases), caseScope);
             matchCases = {};
-        }
-
-        if(parser->peek(r, TokenType::Default)) {
-            Token defaultToken{};
-            parser->consume(r, defaultToken);
-
-            if(!parser->peek(r, TokenType::Colon)) {
-                parser->error(r, "switch default branch expected ':'", defaultToken);
-                return nullptr;
-            }
-            parser->consume(r);
-
-            auto *defaultScope = parser->astBuilder()->makeNode<BlockStmtNode>();
-
-            while(!parser->peek(r, TokenType::RightCurlyBrace)) {
-                DeclNode *declNode = parser->parseDeclaration(r);
-                if(!declNode)
-                    return nullptr;
-                defaultScope->childrens.push_back(declNode);
-            }
-            switchNode->defaultBody = defaultScope;
         }
 
         Token closeToken{};
@@ -1325,16 +1321,10 @@ namespace cial::syntax {
     }
 
     ExprNode *ProcCallInfixParser::parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const {
-        // check
-        if(!dynamic_cast<IdentifierExprNode *>(lhs) && !dynamic_cast<FunctionExprNode *>(lhs) &&
-           !dynamic_cast<BinaryExprNode *>(lhs)) {
-            if(const auto binaryExprNode = dynamic_cast<BinaryExprNode *>(lhs);
-               !binaryExprNode || binaryExprNode->token != TokenType::Dot) {
-                parser->error(r, "proc call expect identifier, binary or function expression", *token);
-                return nullptr;
-            }
-        }
-
+        // tjs.y:721 `func_call_expr: priority_expr "(" call_arg_list ")"`：
+        // 任意优先级表达式都能作被调用者——下标结果 cx[r](...)、调用结果 f()()、
+        // 后缀求值 ("expr"!)()。旧脚本按名分派依赖这种写法。
+        (void)token;
         const auto procCallExprNode = parser->astBuilder()->makeNode<ProcCallExprNode>(lhs);
 
         if(!parser->peek(r, TokenType::RParenthesis)) {
@@ -1591,13 +1581,15 @@ namespace cial::syntax {
     }
 
     ExprNode *UnaryInfixParser::parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const {
-        // check
-        if(!dynamic_cast<IdentifierExprNode *>(lhs)) {
-            if(const auto binaryExprNode = dynamic_cast<BinaryExprNode *>(lhs);
-               !binaryExprNode || binaryExprNode->token != TokenType::Dot) {
-                parser->error(r, "suffix unary expect identifier", *token);
-                return nullptr;
-            }
+        // tjs.y:685-686 对 priority_expr 允许 ++/--，下标表达式也是 priority_expr
+        // （`_object[key]++`）。标识符、点号成员与下标都是合法左值。
+        const bool assignable = dynamic_cast<IdentifierExprNode *>(lhs) != nullptr ||
+            dynamic_cast<IndexExprNode *>(lhs) != nullptr ||
+            (dynamic_cast<BinaryExprNode *>(lhs) != nullptr &&
+             dynamic_cast<BinaryExprNode *>(lhs)->token == TokenType::Dot);
+        if(!assignable) {
+            parser->error(r, "suffix unary expect identifier", *token);
+            return nullptr;
         }
 
         auto *suffixUnaryExprNode = parser->astBuilder()->makeNode<SuffixUnaryExprNode>(*token, lhs);

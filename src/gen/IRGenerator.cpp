@@ -459,6 +459,27 @@ namespace cial::inter {
                 }
                 // obj.member++/--：旧版 INCGETP/SUBGETP 语义——getter 读旧值、
                 // 加减、setter 写新值；前缀表达式值为新值。
+                if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->rhs)) {
+                    // obj[key]++/--：GetIndex 读、加减、SetIndex 写；前缀值为新值。
+                    Register objReg{ 0 }, keyReg{ 0 };
+                    if(!expectValue(index->lhs, objReg) || !expectValue(index->index, keyReg))
+                        return;
+                    Register curReg = allocateRegister();
+                    _chunk->emit<GetIndex>(objReg, keyReg, curReg);
+                    const Register one = allocateRegister();
+                    _chunk->emit<LoadImm>(one, 1);
+                    if(isIncrement)
+                        _chunk->emit<Add>(one, curReg, dst);
+                    else
+                        _chunk->emit<Sub>(curReg, one, dst);
+                    _chunk->emit<SetIndex>(objReg, keyReg, dst);
+                    freeRegister(one);
+                    freeRegister(curReg);
+                    freeRegister(keyReg);
+                    freeRegister(objReg);
+                    optReg = dst;
+                    break;
+                }
                 const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
                 if(!member || member->token.type() != syntax::TokenType::Dot) {
                     error("prefix ++/-- expects identifier or member operand", node->location);
@@ -683,6 +704,37 @@ namespace cial::inter {
                     freeRegister(one);
                     freeRegister(nv);
                     freeRegister(curReg);
+                    freeRegister(objReg);
+                    if(optReg)
+                        optReg = oldReg;
+                    return;
+                }
+                if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->lhs)) {
+                    // obj[key]++/--：GetIndex 读旧值 → 加减 → SetIndex 写新值。
+                    // 表达式值按 TJS2 后缀语义为旧值（调用方需要时才拷贝）。
+                    Register objReg{ 0 }, keyReg{ 0 };
+                    if(!expectValue(index->lhs, objReg) || !expectValue(index->index, keyReg))
+                        return;
+                    Register curReg = allocateRegister();
+                    _chunk->emit<GetIndex>(objReg, keyReg, curReg);
+                    Register oldReg{};
+                    if(optReg) {
+                        oldReg = allocateRegister();
+                        _chunk->emit<DLocal>(curReg, oldReg);
+                    }
+                    const Register one = allocateRegister();
+                    _chunk->emit<LoadImm>(one, 1);
+                    const Register nv = allocateRegister();
+                    if(node->token.type() == Increment)
+                        _chunk->emit<Add>(one, curReg, nv);
+                    else
+                        _chunk->emit<Sub>(curReg, one, nv);
+                    _chunk->emit<SetIndex>(objReg, keyReg, nv);
+
+                    freeRegister(one);
+                    freeRegister(nv);
+                    freeRegister(curReg);
+                    freeRegister(keyReg);
                     freeRegister(objReg);
                     if(optReg)
                         optReg = oldReg;

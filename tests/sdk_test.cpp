@@ -295,6 +295,62 @@ class C extends B {
     REQUIRE_FALSE(result.isFailed());
 }
 
+TEST_CASE("SDK calls any priority expression as a callee", "[sdk]") {
+    Engine engine;
+    Common::Result setup;
+    auto ignored = engine.execute("var table = %[]; table[\"inc\"] = function(v) { return v + 1; };"
+                                  "function make() { return function(v) { return v * 2; }; }",
+                                  setup);
+    REQUIRE_FALSE(setup.isFailed());
+    Common::Result indexed;
+    auto viaIndex = engine.execute("table[\"inc\"](41)", indexed, "host://callee-index", true);
+    REQUIRE_FALSE(indexed.isFailed());
+    REQUIRE(viaIndex->asInteger().unwrap() == 42);
+    Common::Result chained;
+    auto viaCall = engine.execute("make()(21)", chained, "host://callee-call", true);
+    REQUIRE_FALSE(chained.isFailed());
+    REQUIRE(viaCall->asInteger().unwrap() == 42);
+}
+
+TEST_CASE("SDK increments indexed elements", "[sdk]") {
+    Engine engine;
+    Common::Result setup;
+    auto ignored = engine.execute("var slots = [1, 2]; var key = \"a\"; var map = %[]; map[key] = 5;", setup);
+    REQUIRE_FALSE(setup.isFailed());
+    Common::Result array;
+    auto before = engine.execute("slots[1]++", array, "host://index-inc", true);
+    REQUIRE_FALSE(array.isFailed());
+    REQUIRE(before->asInteger().unwrap() == 2);
+    Common::Result after;
+    auto afterValue = engine.execute("slots[1]", after, "host://index-inc-read", true);
+    REQUIRE_FALSE(after.isFailed());
+    REQUIRE(afterValue->asInteger().unwrap() == 3);
+    Common::Result dict;
+    auto dictOld = engine.execute("++map[key]", dict, "host://index-inc-dict", true);
+    for(const auto &message : dict.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(dict.isFailed());
+    REQUIRE(dictOld->asInteger().unwrap() == 6);
+}
+
+TEST_CASE("SDK accepts case labels after the default branch", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("function pick(v) { switch(v) { default: ; case 1: return 1; case 2: return 2; } return 0; }",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result one;
+    auto first = engine.execute("pick(1)", one, "host://switch-one", true);
+    REQUIRE_FALSE(one.isFailed());
+    REQUIRE(first->asInteger().unwrap() == 1);
+    Common::Result zero;
+    auto fallback = engine.execute("pick(9)", zero, "host://switch-default", true);
+    REQUIRE_FALSE(zero.isFailed());
+    REQUIRE(fallback->asInteger().unwrap() == 0);
+}
+
 TEST_CASE("SDK ignores buffered comments between statements", "[sdk]") {
     Engine engine;
     Common::Result result;
