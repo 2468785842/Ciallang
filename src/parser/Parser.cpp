@@ -1604,6 +1604,13 @@ namespace cial::syntax {
         return suffixUnaryExprNode;
     }
 
+    ExprNode *IsvalidInfixParser::parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const {
+        // tjs.y: incontextof_expr "isvalid" —— 任意表达式都能做有效性检查。
+        // 旧脚本使用 `this isvalid` / `obj.member isvalid` / `expr isvalid`。
+        (void)r;
+        return parser->astBuilder()->makeNode<SuffixUnaryExprNode>(*token, lhs);
+    }
+
     ExprNode *PostfixEvalInfixParser::parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const {
         // TJS 后缀 `!`（即时求值）：A 为任意表达式，语义在 IRGen/VM 侧（EvalStr）
         auto *suffixUnaryExprNode = parser->astBuilder()->makeNode<SuffixUnaryExprNode>(*token, lhs);

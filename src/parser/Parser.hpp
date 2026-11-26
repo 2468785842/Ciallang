@@ -504,6 +504,16 @@ namespace cial::syntax {
         [[nodiscard]] Precedence precedence() const override { return Precedence::postfix; }
     };
 
+    // 后缀 isvalid：接受任意 lhs（tjs.y incontextof_expr "isvalid"），
+    // 与只允许变量/成员的 ++/-- 分开注册。
+    struct IsvalidInfixParser final : InfixParser {
+        explicit IsvalidInfixParser() = default;
+
+        ExprNode *parse(Result &r, Parser *parser, ExprNode *lhs, Token *token) const override;
+
+        [[nodiscard]] Precedence precedence() const override { return Precedence::postfix; }
+    };
+
     // TJS 后缀 `!`（即时求值，tjs.y priority_expr "!" → T_EVAL）：A 的字符串值
     // 作为 TJS 表达式编译执行；A 为任意表达式（IRGen 走 SuffixUnary 的 Exclamation 分支）
     struct PostfixEvalInfixParser final : InfixParser {
@@ -554,6 +564,7 @@ namespace cial::syntax {
     static constinit ProcCallInfixParser S_ProcCallInfixParser{};
     static constinit TernaryInfixParser S_ConditionalTernaryBinOpParser{};
     static constinit UnaryInfixParser S_UnaryInfixParser{};
+    static constinit IsvalidInfixParser S_IsvalidInfixParser{};
     static constinit PostfixEvalInfixParser S_PostfixEvalInfixParser{};
     static constinit SuffixIfInfixParser S_SuffixIfInfixParser{};
     static constinit IndexInfixParser S_IndexInfixParser{};
@@ -605,7 +616,7 @@ namespace cial::syntax {
         // "in"（tjs.y:661 与 instanceof 同级）：原版保留字，codegen 无 T_IN 分支
         // ——节点与操作数均不求值，整体为 void（语义由 IRGenerator 落实）
         { TokenType::In, &S_KeywordInfixBinOpParser },
-        { TokenType::Isvalid, &S_UnaryInfixParser }, // "isvalid"
+        { TokenType::Isvalid, &S_IsvalidInfixParser }, // "isvalid"
         { TokenType::Decrement, &S_UnaryInfixParser }, // "--"
         { TokenType::Increment, &S_UnaryInfixParser }, // "++"
         { TokenType::Question, &S_ConditionalTernaryBinOpParser }, // cond ? expr : expr

@@ -180,6 +180,19 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     REQUIRE(value->asInteger().unwrap() == 1);
 }
 
+TEST_CASE("SDK evaluates the isvalid suffix on any expression", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var object = %[];", result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result expression;
+    // TJS2 VM_CHKINV: 非对象恒 true；对象按 IsValid。this isvalid 因此可用于
+    // 判断成员宿主是否已失效。
+    auto value = engine.execute("(object isvalid) && (1 isvalid)", expression, "host://isvalid", true);
+    REQUIRE_FALSE(expression.isFailed());
+    REQUIRE(value->asBool());
+}
+
 TEST_CASE("SDK parses nested dictionary literals with conditional values", "[sdk]") {
     const char *cases[] = {
         "var v = true; var d = %[ a: %[ b: 1 ] ];",
