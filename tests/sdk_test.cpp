@@ -606,6 +606,28 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK assigns to a getter-only property by replacing the member", "[sdk]") {
+    // tjsObject.cpp: a property without a setter falls back to substitution.
+    // KAG's YesNoDialogWindow extends Window and writes such members from its
+    // constructor.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class K {"
+                                  " var _readonly = 1;"
+                                  " property ro { getter { return _readonly; } }"
+                                  " function K() { ro = 5; }"
+                                  "}"
+                                  "var k = new K();",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto after = engine.execute("k.ro", check, "host://readonly-prop", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(after->asInteger().unwrap() == 5);
+}
+
 TEST_CASE("SDK appends with Array.add and searches with Array.find", "[sdk]") {
     // KAG's Override.tjs: afterInitCallback.add(%[mode:"callback", callback:func]);
     Engine engine;

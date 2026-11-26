@@ -292,7 +292,13 @@ namespace cial::vm {
         if(dst.isObject()) {
             // typeId 直判替代 dynamic_cast（Property 为 final，二者等价）
             if(const auto *obj = dst.asObject().value(); obj && obj->typeId() == TypeId::Property) {
-                static_cast<const Property *>(obj)->invokeSet(vmState, src);
+                const auto *prop = static_cast<const Property *>(obj);
+                // TJS2 tjsObject.cpp:1397-1414：property 的 PropSet 返回
+                // INVALIDTYPE（无 setter）时回退为普通成员替换，不中断脚本。
+                // KAG 的类继承会在构造期写基类只读属性，语料依赖该回退。
+                if(!prop->propMeta->setFunc)
+                    return false;
+                prop->invokeSet(vmState, src);
                 return true;
             }
         }
