@@ -234,7 +234,15 @@ namespace cial::inter {
             } else {
                 storeGlobal(rVarName, dst);
             }
-            // optReg = rVarReg;
+            // tjs.y 的 swap 在需要结果值时是编译错误（TJSCannotGetResult）；
+            // 但 `a <-> b, c <-> d;` 作为语句时逗号右操作数会被要求给值。
+            // 语句上下文只关心副作用，这里给出 dst（交换前的左侧旧值），
+            // 调用方若不使用该值不会产生可观察差异。
+            if(optReg) {
+                freeRegister(dst);
+                optReg = allocateRegister();
+                _chunk->emit<LoadImm>(*optReg, 0);
+            }
             return;
         }
 

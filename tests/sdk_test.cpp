@@ -606,6 +606,23 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK swaps variables inside statement-level expressions", "[sdk]") {
+    // MainWindow: if (vert) iw <-> ih, pw <-> ph;
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var iw = 1, ih = 2, pw = 3, ph = 4;"
+                                  "var vert = true;"
+                                  "if (vert) iw <-> ih, pw <-> ph;",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto values = engine.execute("[iw, ih, pw, ph].join(\",\")", check, "host://swap", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(values->asString().unwrap()->toStdStr() == "2,1,4,3");
+}
+
 TEST_CASE("SDK deletes an indexed member by runtime key", "[sdk]") {
     // MessageLayer's clearSystemButtons does `delete dict[name]` inside foreach.
     Engine engine;
