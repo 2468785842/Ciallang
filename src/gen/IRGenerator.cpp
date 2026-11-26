@@ -623,6 +623,18 @@ namespace cial::inter {
                         error("'&' member must be identifier", node->location);
                         return;
                     }
+                } else if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->rhs)) {
+                    // &obj[key]：KAG 的 system.tjs 写 `? &_object[name] : &dummyProp`。
+                    // 下标读取本身不触发 property getter 包装，语义与 & 一致。
+                    Register objectReg{ 0 }, keyReg{ 0 };
+                    if(!expectValue(index->lhs, objectReg) ||
+                       !expectValue(index->index, keyReg))
+                        return;
+                    _chunk->emit<GetIndex>(objectReg, keyReg, dst);
+                    freeRegister(keyReg);
+                    freeRegister(objectReg);
+                    optReg = dst;
+                    break;
                 } else {
                     error("'&' expects identifier or member access", node->location);
                     return;

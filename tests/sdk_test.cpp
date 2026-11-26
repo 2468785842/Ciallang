@@ -606,6 +606,40 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK takes an indexed member reference with ampersand", "[sdk]") {
+    // system.tjs: return hasDefined(name) ? &_object[name] : &dummyProp;
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var _object = %[]; _object[\"k\"] = 7;"
+                                  "var name = \"k\";"
+                                  "var ref = &_object[name];",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto value = engine.execute("ref", check, "host://amp-index", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 7);
+}
+
+TEST_CASE("SDK parses a function literal bound with incontextof in a ternary", "[sdk]") {
+    // system.tjs:1525-1530 verbatim shape
+    const char *code = R"(var hasDebugUtil = false;
+property                         copyCurrentVoiceToClipBoard { getter {
+	dm(                         "copyCurrentVoiceToClipBoard");
+	return hasDebugUtil ? global.copyCurrentVoiceToClipBoard : function {
+		global.Clipboard.asText = "failed";
+	} incontextof global;
+} })";
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute(code, result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+}
+
 TEST_CASE("SDK assigns through an ampersand bare identifier", "[sdk]") {
     // KAG's system.tjs: return (&execDialog = ret);
     Engine engine;
