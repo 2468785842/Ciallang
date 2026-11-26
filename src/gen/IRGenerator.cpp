@@ -1028,6 +1028,30 @@ namespace cial::inter {
 
         if(const auto *expr = dynamic_cast<const syntax::PrefixUnaryExprNode *>(node->lhs);
            expr && expr->token.type() == syntax::TokenType::Ampersand) {
+            // &identifier = v（旧版 SPDS 的裸名形态）：把值写进本作用域槽位，
+            // 不触发 property setter。KAG 的 system.tjs 用
+            // `return (&execDialog = ret);` 替换只读 getter 背后的槽。
+            if(const auto *identifier =
+                   dynamic_cast<const syntax::IdentifierExprNode *>(expr->rhs)) {
+                const Atom name = getAtomFromToken(identifier->token);
+                Register src{ 0 };
+                if(!expectValue(node->rhs, src))
+                    return;
+                if(const auto variable = resolveLocalVariable(name)) {
+                    _chunk->emit<DLocal>(src, variable->reg);
+                } else {
+                    Register targetReg{ 0 };
+                    if(isTopScope())
+                        _chunk->emit<Global>(targetReg);
+                    else
+                        _chunk->emit<This>(targetReg);
+                    _chunk->emit<DPropRawC>(targetReg, name, src);
+                    freeRegister(targetReg);
+                }
+                freeRegister(src);
+                optReg = src;
+                return;
+            }
             // &obj.member = v（旧版 SPDS）：绕过 setter 直接写槽位（注册 property 引用）
             const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(expr->rhs);
             if(!member || member->token.type() != syntax::TokenType::Dot ||

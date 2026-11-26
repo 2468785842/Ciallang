@@ -606,6 +606,23 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK assigns through an ampersand bare identifier", "[sdk]") {
+    // KAG's system.tjs: return (&execDialog = ret);
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var slot = 1;"
+                                  "function replace(v) { return (&slot = v); }"
+                                  "var returned = replace(9);",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto values = engine.execute("[slot, returned].join(\",\")", check, "host://raw-assign", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(values->asString().unwrap()->toStdStr() == "9,9");
+}
+
 TEST_CASE("SDK assigns to a getter-only property by replacing the member", "[sdk]") {
     // tjsObject.cpp: a property without a setter falls back to substitution.
     // KAG's YesNoDialogWindow extends Window and writes such members from its
