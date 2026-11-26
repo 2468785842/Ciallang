@@ -68,6 +68,9 @@ namespace cial::syntax {
         Vec<FunctionDeclNode *> funcDeclVec{};
         // 类体语句与字段初始化一起按源码序在实例上执行（tjs.y class_def -> block）。
         Vec<const StmtNode *> statements{};
+        // 嵌套类：tjs.y 的 class_def 是 statement，因此类体内可再定义类。
+        // 它们登记在**类对象**上（脚本写 global.Outer.Inner），与实例字段不同。
+        Vec<const ClassDeclNode *> nestedClasses{};
 
         ClassDeclNode() = delete;
 

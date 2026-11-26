@@ -178,6 +178,11 @@ set(SOURCE_FILES
 
 add_library(Ciallang ${SOURCE_FILES})
 add_library(Ciallang::Ciallang ALIAS Ciallang)
+# Temporary diagnostics; PUBLIC keeps SDK inline definitions consistent.
+option(CIAL_RET_DIAGNOSTICS "Diagnose invalid Ret access without aborting" OFF)
+if(CIAL_RET_DIAGNOSTICS)
+    target_compile_definitions(Ciallang PUBLIC CIAL_RET_DIAGNOSTICS=1)
+endif()
 target_compile_features(Ciallang PUBLIC cxx_std_20)
 set_target_properties(Ciallang PROPERTIES
     CXX_EXTENSIONS OFF

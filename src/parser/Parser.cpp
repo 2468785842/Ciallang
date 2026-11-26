@@ -855,6 +855,12 @@ namespace cial::syntax {
                 continue;
             }
 
+            if(auto *nested = dynamic_cast<ClassDeclNode *>(stmt)) {
+                // tjs.y:456 class_def -> block -> ... -> statement -> class_def
+                classDeclNode->nestedClasses.push_back(nested);
+                continue;
+            }
+
             if(auto *statement = dynamic_cast<StmtDeclNode *>(stmt)) {
                 classDeclNode->statements.push_back(statement->statement);
                 continue;

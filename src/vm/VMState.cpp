@@ -361,10 +361,15 @@ namespace cial::vm {
             if(tid == TypeId::Class) {
                 auto tmp = obj->getProp(atom);
                 propObjectGet(vmState, tmp, tmp, resumePc);
-                // 构造器名访问返回 ClassObject 本身（super.<Ctor>() 路径），非 Function
+                // 构造器名访问返回 ClassObject 本身（super.<Ctor>() 路径），非 Function。
+                // 仅当调用点有对象接收者时才绑定 this：类对象的静态成员/构造器也能在
+                // 无接收者的上下文（顶层或普通函数内的裸名读取）被取出，
+                // 此时 cur->thisObj 为 void，直接 asObject().value() 会抛
+                // TypeError("Invalid type get as Object")。
                 if(tmp.isObject()) {
                     if(auto *fun = dynamic_cast<Function *>(tmp.asObject().value())) {
-                        fun->thisObj = cur->thisObj.asObject().value();
+                        if(cur->thisObj.isObject() && !cur->thisObj.isNull())
+                            fun->thisObj = cur->thisObj.asObject().value();
                     }
                 }
                 dst = tmp;

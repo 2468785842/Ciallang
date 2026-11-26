@@ -532,6 +532,130 @@ TEST_CASE("SDK prefix increment updates object and class members", "[sdk]") {
     REQUIRE(after->asInteger().unwrap() == 6);
 }
 
+TEST_CASE("SDK parses a class member preceded by an inline block comment", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class K {"
+                                  " /*C*/var a = 1;"
+                                  " /*CS*/var b = 2;"
+                                  " function K() {}"
+                                  "}",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+}
+
+TEST_CASE("SDK parses getter and setter without parameter lists", "[sdk]") {
+    // tjs.y: getter_def / setter_def allow "getter" variable_type directly.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class K {"
+                                  " var _v = 1;"
+                                  " property v {"
+                                  "  getter { return _v; }"
+                                  "  setter(x) { _v = x; }"
+                                  " }"
+                                  " function K() {}"
+                                  "}"
+                                  "var k = new K();",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+}
+
+TEST_CASE("SDK defines nested classes on the outer class object", "[sdk]") {
+    Engine engine;
+    Common::Result setup;
+    auto ignored = engine.execute(R"(
+class Base { var inherited = 2; function Base() {} }
+class Outer {
+    var marker = 1;
+    function Outer() { marker = 3; }
+    class Inner extends Base {
+        var value = 40;
+        function Inner(extra = 2) { super.Base(); value += extra; }
+        property answer { getter { return value; } }
+        function read() { return inherited + value; }
+        class Leaf { var value = 7; function Leaf() {} }
+    }
+}
+var innerClass = global.Outer.Inner;
+var inner = new global.Outer.Inner();
+var outer = new Outer();
+var anotherOuter = new Outer();
+var leaf = new global.Outer.Inner.Leaf();
+)", setup, "host://nested-class", false);
+    for(const auto &message : setup.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(setup.isFailed());
+    Common::Result check;
+    auto value = engine.execute("inner.answer + inner.read() + leaf.value", check,
+                                "host://nested-class-read", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 93);
+    Common::Result identity;
+    auto same = engine.execute("innerClass === global.Outer.Inner", identity,
+                               "host://nested-class-identity", true);
+    REQUIRE_FALSE(identity.isFailed());
+    REQUIRE(same->asBool());
+    Common::Result scope;
+    auto absent = engine.execute("typeof global.Inner", scope, "host://nested-class-scope", true);
+    REQUIRE_FALSE(scope.isFailed());
+    REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
+}
+
+TEST_CASE("SDK deletes an indexed member by runtime key", "[sdk]") {
+    // MessageLayer's clearSystemButtons does `delete dict[name]` inside foreach.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var dict = %[]; dict[\"a\"] = 1; dict[\"b\"] = 2;"
+                                  "var name = \"a\";"
+                                  "var removed = delete dict[name];",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto remaining = engine.execute("dict.count", check, "host://delete-indexed", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(remaining->asInteger().unwrap() == 1);
+}
+
+TEST_CASE("SDK stores a function in a dictionary member", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var holder = %[];"
+                                  "holder.callback = function (e) { return 1; };",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto typeName = engine.execute("typeof holder.callback", check, "host://fn-member", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "Function");
+}
+
+TEST_CASE("SDK calls a native method bound with incontextof", "[sdk]") {
+    // KAG: (Dictionary.clear incontextof affineResolutions)()
+    Engine engine;
+    Common::Result setup;
+    auto ignored = engine.execute("var target = %[]; target[\"k\"] = 1;", setup);
+    REQUIRE_FALSE(setup.isFailed());
+    Common::Result result;
+    auto value = engine.execute("(Dictionary.clear incontextof target)()", result,
+                                "host://incontextof-native", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result size;
+    auto remaining = engine.execute("target.count", size, "host://incontextof-native-count", true);
+    REQUIRE_FALSE(size.isFailed());
+    REQUIRE(remaining->asInteger().unwrap() == 0);
+}
+
 TEST_CASE("SDK parses a qualified base class expression", "[sdk]") {
     // tjs.y:464-477 的 class_extender 接受 expr_no_comma；KAG 写
     // `class BaseConductor extends global.BaseConductorExtendClass`。

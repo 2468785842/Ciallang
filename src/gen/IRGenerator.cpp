@@ -572,6 +572,18 @@ namespace cial::inter {
                     optReg = dst;
                     break;
                 }
+                if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->rhs)) {
+                    // delete obj[key]：键在运行期求值，走 DelProp（成员名寄存器形态）。
+                    // KAG 的 clearSystemButtons 用 delete dict[name] 清理按钮表。
+                    Register objectReg{ 0 }, keyReg{ 0 };
+                    if(!expectValue(index->lhs, objectReg) || !expectValue(index->index, keyReg))
+                        return;
+                    _chunk->emit<DelProp>(objectReg, keyReg, dst);
+                    freeRegister(keyReg);
+                    freeRegister(objectReg);
+                    optReg = dst;
+                    break;
+                }
                 error("delete expects member access or identifier", node->location);
                 return;
             }
@@ -1195,13 +1207,19 @@ namespace cial::inter {
         // class is always global in current design
         storeGlobal(identifier, classReg);
 
+        generateClass(node, classMeta, classReg);
+        freeRegister(classReg);
+    }
+
+    void IRGenerator::generateClass(const syntax::ClassDeclNode *node, ClassMeta *classMeta, Register classReg) {
+        const auto identifier = getAtomFromToken(node->token);
         beginScope();
 
         // 成员注册按源码位置排序：AST 把类体拆成声明与语句的多个向量，
         // 源序在 AST 层被拆散（IRGen 原先按 方法→property→var 分组注册）。
         // 成员枚举顺序脚本可观察（成员枚举/反编译渲染），对齐 TJS2 按源码序注册；
         // 字段初始化（initDefaultVal）的发射顺序随之变为源码序
-        enum class MemberKind : u8 { Method, Prop, Var, Statement };
+        enum class MemberKind : u8 { Method, Prop, Var, Statement, Class };
         struct MemberOrder {
             u32 line{};
             u32 column{};
@@ -1221,6 +1239,9 @@ namespace cial::inter {
         for(size_t i = 0; i < node->statements.size(); ++i)
             memberOrder.push_back({ node->statements[i]->location.start().line,
                                     node->statements[i]->location.start().column, MemberKind::Statement, i });
+        for(size_t i = 0; i < node->nestedClasses.size(); ++i)
+            memberOrder.push_back({ node->nestedClasses[i]->location.start().line,
+                                    node->nestedClasses[i]->location.start().column, MemberKind::Class, i });
         std::sort(memberOrder.begin(), memberOrder.end(), [](const MemberOrder &a, const MemberOrder &b) {
             return a.line != b.line ? a.line < b.line : a.column < b.column;
         });
@@ -1231,6 +1252,21 @@ namespace cial::inter {
 
         for(const auto &order : memberOrder) {
             switch(order.kind) {
+                case MemberKind::Class: {
+                    const auto *nested = node->nestedClasses[order.index];
+                    const auto name = getAtomFromToken(nested->token);
+                    const auto nestedReg = allocateRegister();
+                    auto *nestedMeta = _rt.createCompilationObject<ClassMeta>(name, 0);
+                    // Emit in the definition chunk, never in the instance initializer.
+                    _chunk->addLine(nested->location);
+                    _chunk->emit<Load>(nestedReg, _chunk->addConstant(nestedMeta));
+                    _chunk->emit<DPropC>(classReg, name, nestedReg);
+                    generateClass(nested, nestedMeta, nestedReg);
+                    freeRegister(nestedReg);
+                    if(_r.isFailed())
+                        return;
+                    break;
+                }
                 case MemberKind::Statement: {
                     OptReg ignoreReg{};
                     node->statements[order.index]->generateBytecode(&gen, ignoreReg);
@@ -1398,7 +1434,6 @@ namespace cial::inter {
             classMeta->setMember(MemberShapeMeta{ .name = finalizeAtom, .isMethod = true }, ClassFieldMeta{ finalize });
         }
         endScope();
-        freeRegister(classReg);
     }
 
     void IRGenerator::generate(const syntax::IdentifierExprNode *node, OptReg &optReg) {

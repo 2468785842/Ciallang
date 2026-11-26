@@ -94,6 +94,7 @@ namespace cial::inter {
         void storeGlobal(Atom name, Register value);
         void loadGlobal(Atom name, Register value);
         void loadDeclarationContext(Register value);
+        void generateClass(const syntax::ClassDeclNode *node, ClassMeta *classMeta, Register classReg);
 
         OptReg _empty{};
 
