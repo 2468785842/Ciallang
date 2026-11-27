@@ -1301,11 +1301,22 @@ namespace cial::inter {
                     const auto name = getAtomFromToken(nested->token);
                     const auto nestedReg = allocateRegister();
                     auto *nestedMeta = _rt.createCompilationObject<ClassMeta>(name, 0);
-                    // Emit in the definition chunk, never in the instance initializer.
+                    // 定义期登记到外层类对象：脚本用 global.Outer.Inner 访问。
                     _chunk->addLine(nested->location);
                     _chunk->emit<Load>(nestedReg, _chunk->addConstant(nestedMeta));
                     _chunk->emit<DPropC>(classReg, name, nestedReg);
                     generateClass(nested, nestedMeta, nestedReg);
+                    // 同时登记到实例：TJS2 的类体是普通 block，嵌套类在类体
+                    // 作用域内可按裸名访问（`new _AliasItem_(...)`）。
+                    // 用 DPropC 显式写实例槽位：DThis 会先把 this 槽位当 property
+                    // 处理，嵌套类是普通值，需要的是直接赋值。
+                    const auto instanceReg = gen.allocateRegister();
+                    const auto instanceClassReg = gen.allocateRegister();
+                    gen._chunk->emit<Load>(instanceClassReg, gen._chunk->addConstant(nestedMeta));
+                    gen._chunk->emit<This>(instanceReg);
+                    gen._chunk->emit<DPropC>(instanceReg, name, instanceClassReg);
+                    gen.freeRegister(instanceClassReg);
+                    gen.freeRegister(instanceReg);
                     freeRegister(nestedReg);
                     if(_r.isFailed())
                         return;

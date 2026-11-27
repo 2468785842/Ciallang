@@ -606,6 +606,66 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
 }
 
+TEST_CASE("SDK instantiates a nested class by its bare name", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class O {"
+                                  " class I { function I(v) { value = v; } var value; }"
+                                  " function O() {}"
+                                  " function make(v) { var t = typeof I; return new I(v); }"
+                                  "}"
+                                  "var o = new O();",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    try {
+        auto instance = engine.execute("o.make(5)", check, "host://nested-bare-name", true);
+        for(const auto &message : check.messages())
+            UNSCOPED_INFO(message.message());
+        REQUIRE_FALSE(check.isFailed());
+        Common::Result valueCheck;
+        auto value = engine.execute("o.make(5).value", valueCheck, "host://nested-bare-value", true);
+        for(const auto &message : valueCheck.messages())
+            UNSCOPED_INFO(message.message());
+        REQUIRE_FALSE(valueCheck.isFailed());
+        REQUIRE(value->asInteger().unwrap() == 5);
+    } catch(const cial::vm::ScriptExceptionCarrier &carrier) {
+        UNSCOPED_INFO("script threw: " << std::string(carrier.value.isString()
+            ? carrier.value.asString().unwrap()->toStdStr() : "<non-string>"));
+        throw;
+    }
+}
+
+TEST_CASE("SDK reads back a dictionary entry stored through base class fields", "[sdk]") {
+    // system.tjs: SystemRegistory stores into _map from a base method and
+    // SystemManager.add reads it back through get(tag).
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Registry {"
+                                  " var _map = %[];"
+                                  " function Registry() {}"
+                                  " function set(tag, value) { _map[tag.toLowerCase()] = value; }"
+                                  " function get(tag) { return _map[tag.toLowerCase()]; }"
+                                  "}"
+                                  "class Manager extends Registry {"
+                                  " function Manager() { super.Registry(); }"
+                                  " function add(tag) { set(tag, []); var v = get(tag); v.add(1); return v.count; }"
+                                  "}"
+                                  "var m = new Manager();",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto count = engine.execute("m.add(\"TAG\")", check, "host://base-field-map", true);
+    for(const auto &message : check.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(count->asInteger().unwrap() == 1);
+}
+
 TEST_CASE("SDK takes an indexed member reference with ampersand", "[sdk]") {
     // system.tjs: return hasDefined(name) ? &_object[name] : &dummyProp;
     Engine engine;
