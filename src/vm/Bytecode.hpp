@@ -37,6 +37,7 @@
     O(Chr) \
     O(ToString) \
     O(TypeOf) \
+    O(TypeOfMember) \
     O(LNot) \
     O(ChgSign) \
     O(ChgThis) \

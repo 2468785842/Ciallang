@@ -871,43 +871,35 @@ namespace cial::vm {
         return DispatchRet::Continue;
     }
 
+    static void typeOfValue(const Value &src, Value &dst) {
+        // 与 TJS 一致的类型名:Integer/Real/String/Object/void/Octet
+        
+        switch(src.type()) {
+            case ValueType::Integer:
+                dst = Value{ String{ "Integer" } };
+                break;
+            case ValueType::Real:
+                dst = Value{ String{ "Real" } };
+                break;
+            case ValueType::String:
+                dst = Value{ String{ "String" } };
+                break;
+            case ValueType::Octet:
+                dst = Value{ String{ "Octet" } };
+                break;
+            case ValueType::Object:
+                dst = Value{ String{ "Object" } };
+                break;
+            case ValueType::Void:
+                dst = Value{ String{ "void" } };
+                break;
+        }
+    }
+
     DISPATCH_OP_METHOD(TypeOf) {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
-        // 与 TJS 一致的类型名:Integer/Real/String/Object/void/Octet
-        const Value &src = regs[r1];
-        switch(src.type()) {
-            case ValueType::Integer:
-                regs[r2] = Value{ String{ "Integer" } };
-                break;
-            case ValueType::Real:
-                regs[r2] = Value{ String{ "Real" } };
-                break;
-            case ValueType::String:
-                regs[r2] = Value{ String{ "String" } };
-                break;
-            case ValueType::Octet:
-                regs[r2] = Value{ String{ "Octet" } };
-                break;
-            case ValueType::Object: {
-                // TJS 中对象返回类名(全局对象为 "Object")
-                const auto objR = src.asObject();
-                if(objR.isOk() && objR.value()) {
-                    const Atom name = objR.value()->getName();
-                    if(const auto *entry = rt.atomTable.get(name); entry && entry->str && entry->str->length() > 0) {
-                        regs[r2] = Value{ String{ entry->str->getData(), entry->str->length() } };
-                    } else {
-                        regs[r2] = Value{ String{ "Object" } };
-                    }
-                } else {
-                    regs[r2] = Value{ String{ "Object" } };
-                }
-                break;
-            }
-            case ValueType::Void:
-                regs[r2] = Value{ String{ "void" } };
-                break;
-        }
+        typeOfValue(regs[r1], regs[r2]);
         return DispatchRet::Continue;
     }
 
@@ -1958,6 +1950,36 @@ namespace cial::vm {
         for(size_t i = 0; i < n; ++i)
             arr->elements[i] = frameArg(cur, regs, static_cast<u32>(base + i));
         regs[r1] = Value{ arr.get() };
+        return DispatchRet::Continue;
+    }
+
+    DISPATCH_OP_METHOD(TypeOfMember) {
+        const u16 objReg = read<u16>(ip, pc);
+        const u16 keyReg = read<u16>(ip, pc);
+        const u16 dstReg = read<u16>(ip, pc);
+        const Value object = regs[objReg];
+        const Value key = regs[keyReg];
+        Value value;
+        if(object.isObject() && key.isInteger()) {
+            auto *array = dynamic_cast<Array *>(object.requireObject());
+            if(!array) throw std::runtime_error("integer member access expects an array");
+            const size_t pos = arrayIndex(key.asInteger().unwrap(), array->elements.size());
+            if(pos == npos) {
+                regs[dstReg] = Value{ String{ "undefined" } };
+                return DispatchRet::Continue;
+            }
+            value = array->elements[pos];
+        } else {
+            const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
+            const auto member = context.findNativeMember(ValueToNativeTypeKey::getId(object), atom);
+            if(object.isObject() && !member.method && !member.getter && !member.accessor.getter &&
+               !object.requireObject()->hasProp(atom)) {
+                regs[dstReg] = Value{ String{ "undefined" } };
+                return DispatchRet::Continue;
+            }
+            propGetMember(*this, cur, object, atom, value, pc);
+        }
+        typeOfValue(value, regs[dstReg]);
         return DispatchRet::Continue;
     }
 

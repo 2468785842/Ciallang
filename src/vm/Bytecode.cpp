@@ -146,6 +146,13 @@ namespace cial::vm {
         write<u16>(info.code, tac->dst().index());
     }
 
+    void Bytecode::encode(Info &info, const inter::TypeOfMember *tac) {
+        info.code.push_back(static_cast<u8>(VmOpCode::TypeOfMember));
+        write<u16>(info.code, tac->obj().index());
+        write<u16>(info.code, tac->key().index());
+        write<u16>(info.code, tac->dst().index());
+    }
+
     void Bytecode::encode(Info &info, const inter::TypeOf *tac) {
         info.code.push_back(static_cast<u8>(VmOpCode::TypeOf));
         write<u16>(info.code, tac->src().index());

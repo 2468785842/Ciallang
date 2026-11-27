@@ -421,7 +421,29 @@ namespace cial::inter {
                 break;
             }
             case syntax::TokenType::Typeof: {
-                // typeof expr -> 类型名字符串(运行期按 Value 类型分派,与 TJS 语义一致)
+                // 成员探测必须区分缺失槽位和已有的 void 值。
+                Register objectReg{ 0 }, keyReg{ 0 };
+                bool memberTypeof = false;
+                if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->rhs)) {
+                    if(!expectValue(index->lhs, objectReg) || !expectValue(index->index, keyReg)) return;
+                    memberTypeof = true;
+                } else if(const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
+                          member && member->token.type() == syntax::TokenType::Dot) {
+                    const auto *name = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
+                    if(name) {
+                        if(!expectValue(member->lhs, objectReg)) return;
+                        keyReg = allocateRegister();
+                        _chunk->emit<Load>(keyReg, _chunk->addConstant(getAtomFromToken(name->token)));
+                        memberTypeof = true;
+                    }
+                }
+                if(memberTypeof) {
+                    _chunk->emit<TypeOfMember>(objectReg, keyReg, dst);
+                    freeRegister(keyReg);
+                    freeRegister(objectReg);
+                    optReg = dst;
+                    break;
+                }
                 Register reg{};
                 if(!expectValue(node->rhs, reg)) {
                     return;

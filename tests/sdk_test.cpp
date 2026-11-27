@@ -459,7 +459,7 @@ TEST_CASE("SDK global member reads return void for missing names", "[sdk]") {
     Common::Result probe;
     auto typeName = engine.execute("typeof global.absent", probe, "host://global-typeof", true);
     REQUIRE_FALSE(probe.isFailed());
-    REQUIRE(typeName->asString().unwrap()->toStdStr() == "void");
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "undefined");
     Common::Result present;
     auto value = engine.execute("global.present", present, "host://global-hit", true);
     REQUIRE_FALSE(present.isFailed());
@@ -603,7 +603,7 @@ var leaf = new global.Outer.Inner.Leaf();
     Common::Result scope;
     auto absent = engine.execute("typeof global.Inner", scope, "host://nested-class-scope", true);
     REQUIRE_FALSE(scope.isFailed());
-    REQUIRE(absent->asString().unwrap()->toStdStr() == "void");
+    REQUIRE(absent->asString().unwrap()->toStdStr() == "undefined");
 }
 
 TEST_CASE("SDK instantiates a nested class by its bare name", "[sdk]") {
@@ -805,7 +805,7 @@ TEST_CASE("SDK stores a function in a dictionary member", "[sdk]") {
     Common::Result check;
     auto typeName = engine.execute("typeof holder.callback", check, "host://fn-member", true);
     REQUIRE_FALSE(check.isFailed());
-    REQUIRE(typeName->asString().unwrap()->toStdStr() == "Function");
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "Object");
 }
 
 TEST_CASE("SDK calls a native method bound with incontextof", "[sdk]") {
@@ -875,4 +875,51 @@ var observed = [before, initializations, first.wwFollowing, first.after,
     auto observed = engine.execute("observed", expression, "host://class-body-result", true);
     REQUIRE_FALSE(expression.isFailed());
     REQUIRE(observed->asString().unwrap()->toStdStr() == "0,2,ab,abc,ab,abc");
+}
+
+TEST_CASE("SDK typeof distinguishes missing members from void slots", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        var d = %[]; d.present = void;
+        var key = "absent";
+        var called = 0;
+        class C {
+            function C() {}
+            property p { getter { global.probes++; return void; } }
+        }
+        global.probes = 0;
+        var c = new C();
+        var types = [typeof d[key], typeof d.present, typeof d.absent,
+                     typeof void, typeof [], typeof function() {}, typeof c.p];
+        return types.join(",") + ":" + probes;
+    })())", result, "host://typeof-members", true);
+    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "undefined,void,undefined,void,Object,Object,void:1");
+}
+
+TEST_CASE("SDK registry initializes missing hook arrays and resolves nested aliases", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Registry {
+            var map = %[];
+            class Alias { var target; function Alias(t) { target = t; } }
+            function Registry() {}
+            function set(t,v) { map[t] = v; }
+            function alias(t,to) { map[t] = new Alias(to); }
+            function get(t) { while(map[t] instanceof "Alias") t = map[t].target; return map[t]; }
+            function defined(t) { return typeof map[t] !== "undefined"; }
+        }
+        class Hooks extends Registry {
+            function Hooks() { super.Registry(); }
+            function add(t,fn) { set(t, []) if(!defined(t)); var a = get(t); a.add(fn); }
+        }
+        var h = new Hooks(); h.add("start", 7); h.alias("alias", "start");
+        return h.get("alias")[0];
+    })())", result, "host://registry-alias", true);
+    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 7);
 }

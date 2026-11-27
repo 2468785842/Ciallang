@@ -209,6 +209,7 @@ namespace cial::inter {
                 break;
 
             // ── 属性族（寄存器成员名）：obj = op1，member = op2 ──
+            case TacOpCode::TypeOfMember:
             case TacOpCode::GProp:
             case TacOpCode::DelProp:
             case TacOpCode::GPropRaw:

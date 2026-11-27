@@ -151,6 +151,7 @@ namespace cial::inter {
     DEF_AUTO_DUMP(Asc, "asc");
     DEF_AUTO_DUMP(Chr, "chr");
     DEF_AUTO_DUMP(TypeOf, "type_of");
+    DEF_AUTO_DUMP(TypeOfMember, "type_of_member");
 
     // 逻辑与比较
     DEF_AUTO_DUMP(Inv, "inv");

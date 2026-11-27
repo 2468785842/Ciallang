@@ -261,7 +261,13 @@ namespace cial {
         throw std::runtime_error("in class object Not found property");
     }
 
-    bool ClassObject::hasProp(const Atom a) const { return _props.contains(a); }
+    bool ClassObject::hasProp(const Atom a) const {
+        if(_props.contains(a)) return true;
+        if(!meta) return false;
+        const auto index = meta->hasMember(a);
+        return (index >= 0 && meta->getMemberShape(index).isMethod) ||
+               (a == meta->className && meta->constructor);
+    }
 
     bool ClassObject::delProp(const Atom a) {
         if(!_props.erase(a))
