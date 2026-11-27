@@ -12,6 +12,7 @@
  */
 
 #include "VMState.hpp"
+#include <unordered_set>
 
 #include "../gen/IRGenerator.hpp"
 #include "../gen/Instruction.hpp"
@@ -58,7 +59,21 @@ namespace cial::vm {
     [[nodiscard]] Value VMState::global(const Atom atom) const {
         if(const auto *slot = cachedGlobal(atom))
             return *slot;
-        throw std::runtime_error("in global object Not found property");
+        // 同 loadGlobal：未声明的全局名读取为 void。
+        return Value{};
+    }
+
+    [[nodiscard]] Value VMState::resolveGlobalBase(const Atom atom, const u64 resumePc) {
+        // 直接复用 loadGlobal：它已经正确处理「全局声明的 property 读要执行
+        // getter」与「&o.x 捕获的成员本体引用透传」两种情况，并且先拷贝槽位
+        // 再调用（getter 可能重入并替换 _props）。
+        // KAG 把系统类注册成
+        // `property KAGEnvCharacterEx { getter() { KAGLoadScript(...); return global.X; } }`，
+        // 基类解析若只看槽位本身，会拿到 Property 对象或该名尚未定义时的 void，
+        // `super.X(...)` 于是「不是可调用值」。
+        Value value{};
+        loadGlobal(atom, value, resumePc);
+        return value;
     }
 
     void VMState::global(const Atom atom, const Value &value) const { context.global()->setProp(atom, value); }
@@ -321,6 +336,44 @@ namespace cial::vm {
     // ── 成员访问共享体（GProp/GPropC、DProp/DPropC 等成对指令共用）──
     // 寄存器成员名形态先做整数成员名分支（数组下标）并 intern，随后进入此处
 
+    // super 成员回退目标：脚本类对象自身与其脚本基类都没有该成员时，原生基类
+    // 成员只存在于实例的 native facet（脚本类的 ClassMeta 由脚本成员构成，宿主
+    // 原生基类在 VM 侧没有成员表）。仅当目标类确实是接收者的脚本祖先时才回退，
+    // 避免普通类对象访问被实例成员污染。
+    //
+    // 必须取 facet 而不是实例：实例槽位可能正是当前类自己的 property
+    // （AffineLayer.property type 的 getter 写 `super.type`），从实例读会取回
+    // 同一个 Property 造成自递归。
+    static Object *superNativeTarget(vm::VMState &vmState, CallFrame *cur, const ClassObject *klass) {
+        if(!cur->thisObj.isObject() || cur->thisObj.isNull())
+            return nullptr;
+        auto *receiver = dynamic_cast<DataObject *>(cur->thisObj.requireObject());
+        if(!receiver || !receiver->nativeBase())
+            return nullptr;
+        std::unordered_set<const ClassMeta *> visited;
+        auto isAncestor = [&](const ClassMeta *current, auto &self) -> bool {
+            if(!current || !visited.insert(current).second)
+                return false;
+            if(current == klass->meta)
+                return true;
+            for(const Atom parentName : current->extends) {
+                if(!vmState.globalHas(parentName))
+                    continue;
+                const Value parent = vmState.resolveGlobalBase(parentName, vmState.getPC());
+                if(!parent.isObject() || parent.isNull())
+                    continue;
+                if(auto *parentClass = dynamic_cast<ClassObject *>(parent.requireObject())) {
+                    if(self(parentClass->meta, self))
+                        return true;
+                }
+            }
+            return false;
+        };
+        if(!isAncestor(receiver->klass()->meta, isAncestor))
+            return nullptr;
+        return receiver->nativeBase();
+    }
+
     // obj.member 读：原生成员（方法/count 属性）→ Global/Class/普通对象分支 →
     // 非对象值的原生 property 表。getter 经 invokeGet 嵌套 run 同步完成，恒 Continue
     static void propGetMember(VMState &vmState, CallFrame *cur, const Value &val, const Atom atom, Value &dst,
@@ -367,12 +420,45 @@ namespace cial::vm {
             if(tid == TypeId::Class) {
                 Value tmp;
                 auto *klass = static_cast<ClassObject *>(obj);
+                bool resolved = false;
                 if(!klass->hasProp(atom)) {
-                    if(auto *method = findClassMethod(vmState, klass->meta, atom))
+                    if(auto *method = findClassMethod(vmState, klass->meta, atom)) {
                         tmp = Value{ vmState.rt.create<Function>(method).get() };
-                    else
-                        tmp = obj->getProp(atom);
+                        resolved = true;
+                    }
                 } else {
+                    tmp = obj->getProp(atom);
+                    resolved = true;
+                }
+                if(!resolved) {
+                    // `super.name` 取到的是直接基类对象，成员可能定义在更上层脚本类
+                    // （AffineLayer 的 super.setPos 来自 KAGLayer 之上）。TJS2 的类
+                    // 上下文 PropGet 沿 SuperClassGetter 链继续查找，这里照做。
+                    for(const Atom parentName : klass->meta->extends | std::views::reverse) {
+                        if(!vmState.globalHas(parentName))
+                            continue;
+                        const Value parent = vmState.global(parentName);
+                        if(!parent.isObject() || parent.isNull())
+                            continue;
+                        if(auto *parentClass = dynamic_cast<ClassObject *>(parent.requireObject())) {
+                            if(auto *method = findClassMethod(vmState, parentClass->meta, atom)) {
+                                tmp = Value{ vmState.rt.create<Function>(method).get() };
+                                resolved = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if(!resolved) {
+                    // 原生基类成员（Layer.setPos/Layer.type 等）只存在于实例的
+                    // native facet，见 superNativeTarget 的说明。
+                    Object *nativeBase = superNativeTarget(vmState, cur, klass);
+                    if(nativeBase && nativeBase->hasProp(atom)) {
+                        tmp = nativeBase->getProp(atom);
+                        resolved = true;
+                    }
+                }
+                if(!resolved) {
                     tmp = obj->getProp(atom);
                 }
                 propObjectGet(vmState, tmp, tmp, resumePc);
@@ -400,8 +486,12 @@ namespace cial::vm {
         // Native property（如 str.length / octet.length）
         // void 等无方法表的值：直接报脚本异常（旧实现 Debug 下 assert 崩溃，
         // Release 走 findProperty/None 落空后 throw——两配置行为不一致）
-        if(val.isVoid())
-            throw std::runtime_error("cannot access member of void");
+        // TJS2 里对 void 的成员读取得到 void（`kag.x` 在 kag 尚未创建时
+        // 不应中断脚本）。KAG 的 option.tjs 在类定义期访问尚未创建的 kag。
+        if(val.isVoid()) {
+            dst = Value{};
+            return;
+        }
         const NativeTypeKey tId = ValueToNativeTypeKey::getId(val);
         if(auto *getter = vmState.context.findProperty(tId, atom)) {
             cur->pc = resumePc;
@@ -432,6 +522,18 @@ namespace cial::vm {
             throw std::runtime_error("dprop obj is not object");
         }
         auto *obj = objVal.requireObject();
+        // `super.member = v`：目标是基类对象。脚本类成员已在上面按普通类对象处理，
+        // 原生基类成员（Layer.type 等）只在实例 facet 上，需转到 facet 写，
+        // 否则会把值挂到类对象上、原生 setter 永不执行。
+        // 用 dynamic_cast 而不是 typeId：宿主包装的原生类（bridge HostObject）
+        // 以 TypeId::Object 出现，typeId 判断会漏掉它们。
+        if(auto *klass = dynamic_cast<ClassObject *>(obj); klass && klass->meta) {
+            if(auto *nativeBase = superNativeTarget(vmState, vmState.curFrame(), klass);
+               nativeBase && nativeBase->hasProp(atom)) {
+                nativeBase->setProp(atom, src);
+                return false;
+            }
+        }
         const auto accessor = vmState.context.findAccessor(obj->nativeTypeKey(), atom);
         if(accessor.getter || accessor.setter) {
             if(!accessor.setter)
@@ -721,16 +823,30 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         auto *dataObj = dynamic_cast<DataObject *>(cur->thisObj.asObject().unwrap());
         const auto *owner = cur->funcMeta ? cur->funcMeta->ownerClass : nullptr;
+        // 基类名必须经 resolveGlobalBase：KAG 用惰性 property 注册系统类，
+        // 裸 global() 会拿到 Property 对象或 void，`super.X(...)` 随即不可调用。
         if(owner) {
             // super is lexical: a base method invoked on a derived instance
             // still refers to the base of its declaring class.
             if(owner->constructor == cur->funcMeta) {
                 for(const Atom parent : owner->extends) {
-                    if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
+                    if(!globalHas(parent))
+                        continue;
+                    const Value base = resolveGlobalBase(parent, pc);
+                    if(base.isObject() && !base.isNull()) {
+                        regs[r1] = base;
+                        return DispatchRet::Continue;
+                    }
                 }
             } else {
                 for(const Atom parent : owner->extends | std::views::reverse) {
-                    if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
+                    if(!globalHas(parent))
+                        continue;
+                    const Value base = resolveGlobalBase(parent, pc);
+                    if(base.isObject() && !base.isNull()) {
+                        regs[r1] = base;
+                        return DispatchRet::Continue;
+                    }
                 }
             }
         } else {
@@ -740,7 +856,13 @@ namespace cial::vm {
                 return DispatchRet::Continue;
             }
             for(const Atom parent : dataObj->klass()->meta->extends) {
-                if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
+                if(!globalHas(parent))
+                    continue;
+                const Value base = resolveGlobalBase(parent, pc);
+                if(base.isObject() && !base.isNull()) {
+                    regs[r1] = base;
+                    return DispatchRet::Continue;
+                }
             }
         }
         throw std::runtime_error("super used in class without base class");
@@ -944,14 +1066,32 @@ namespace cial::vm {
     DISPATCH_OP_METHOD(ChgThis) {
         const u16 r1 = read<u16>(ip, pc); // 函数
         const u16 r2 = read<u16>(ip, pc); // 新 this
-        // incontextof 的对象可为脚本函数、原生函数或 property 闭包
-        // （TJS2 顶层 property 定义经 CHGTHIS 绑定 this=global）
-        if(auto *fn = dynamic_cast<Function *>(regs[r1].asObject().unwrap())) {
-            fn->thisObj = regs[r2].asObject().unwrap();
-        } else if(auto *nativeFn = dynamic_cast<NativeFunction *>(regs[r1].asObject().unwrap())) {
-            nativeFn->setThisObj(regs[r2]);
-        } else if(auto *prop = dynamic_cast<Property *>(regs[r1].asObject().unwrap())) {
-            prop->thisObj = regs[r2].asObject().unwrap();
+        if(!regs[r1].isObject() || regs[r1].isNull())
+            throw std::runtime_error("incontextof expects a function");
+        auto *callable = regs[r1].requireObject();
+        Object *newThis = regs[r2].isObject() && !regs[r2].isNull() ? regs[r2].requireObject() : nullptr;
+        // incontextof 的接收者可换绑。这里克隆新闭包而不是改写共享对象的
+        // thisObj：同一成员被多个实例取出时（KAG 的
+        // `orig = this.diffOrigLoadImages; (orig incontextof lay)(...)`），
+        // 原地改写会让所有持有者串绑到最后一次换绑的接收者。
+        if(auto *fn = dynamic_cast<Function *>(callable)) {
+            auto bound = rt.create<Function>(fn->meta);
+            bound->thisObj = newThis;
+            regs[r1] = Value{ bound.get() };
+        } else if(auto *nativeFn = dynamic_cast<NativeFunction *>(callable)) {
+            auto bound = rt.create<NativeFunction>(*nativeFn);
+            bound->setThisObj(Value{ newThis });
+            regs[r1] = Value{ bound.get() };
+        } else if(auto *prop = dynamic_cast<Property *>(callable)) {
+            auto bound = rt.create<Property>(newThis, prop->propMeta);
+            regs[r1] = Value{ bound.get() };
+        } else if(rt.hostRebindHook) {
+            // 宿主桥接包装的可调用对象（krkr2 的 HostObject）：由注册方给出
+            // 换绑后的副本；未注册或拒绝时按类型错误处理。
+            auto *rebound = rt.hostRebindHook(callable, newThis);
+            if(!rebound)
+                throw std::runtime_error("incontextof expects a function");
+            regs[r1] = Value{ rebound };
         } else {
             throw std::runtime_error("incontextof expects a function");
         }
@@ -1142,7 +1282,10 @@ namespace cial::vm {
             dst = *g;
             return;
         }
-        throw std::runtime_error("in global object Not found property");
+        // TJS2：读取未声明的全局变量得到 void，不抛异常。KAG 用
+        // `if (typeof global.kag != "Object" || !kag || ...)` 做存在性判断，
+        // 其中裸名 `kag` 在首次启动时尚未创建。
+        dst = Value{};
     }
 
     DISPATCH_OP_METHOD(GGlobal) {
@@ -1906,6 +2049,12 @@ namespace cial::vm {
             args.push_back(frameArg(cur, regs, i));
         // 被调者与实参都在压池前取值：push 扩池会迁移寄存器窗口使 regs 悬空
         const Value callee = regs[r2];
+        if(!callee.isObject() || callee.isNull()) {
+            // `f(...)` 的被调者不是可调用对象。给出比「非对象转对象」更可定位的
+            // 消息：KAG 大量使用 `super.finalize(...)`/`orig(...)` 透传形态，
+            // 这里取到 void 通常意味着成员本身不存在。
+            throw std::runtime_error("call target is not callable in `f(...)`");
+        }
         for(const auto &v : args)
             push(v);
         cur->pc = pc;
@@ -1978,17 +2127,30 @@ namespace cial::vm {
         const Value object = regs[objReg];
         const Value key = regs[keyReg];
         Value value;
+        // 整数成员名按 TJS2 的 PropGetByNum 语义先字符串化（小数键 "1.5" 也是
+        // 合法成员名）。只有 Array 把它当下标；字典/对象仍按字符串键查成员。
+        // 这里曾对任何整数键都要求 Array，`typeof dict[1]` 直接抛裸异常。
         if(object.isObject() && key.isInteger()) {
-            auto *array = dynamic_cast<Array *>(object.requireObject());
-            if(!array) throw std::runtime_error("integer member access expects an array");
-            const size_t pos = arrayIndex(key.asInteger().unwrap(), array->elements.size());
-            if(pos == npos) {
-                regs[dstReg] = Value{ String{ "undefined" } };
+            if(auto *array = dynamic_cast<Array *>(object.requireObject())) {
+                const size_t pos = arrayIndex(key.asInteger().unwrap(), array->elements.size());
+                if(pos == npos) {
+                    regs[dstReg] = Value{ String{ "undefined" } };
+                    return DispatchRet::Continue;
+                }
+                value = array->elements[pos];
+                typeOfValue(value, regs[dstReg]);
                 return DispatchRet::Continue;
             }
-            value = array->elements[pos];
-        } else {
-            const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
+            // 非数组：落到下面的字符串键路径（key 已整数，toString 必成功）。
+        }
+        {
+            // 键可能是 Real 等非字符串类型；按 TJS2 先做字符串化再查成员。
+            Value keyText = key;
+            if(!keyText.isString()) {
+                if(const auto r = keyText.toString(); r.isFailed())
+                    throw r.getErr();
+            }
+            const Atom atom = rt.atomTable.intern(*keyText.asString().unwrap());
             const auto member = context.findNativeMember(ValueToNativeTypeKey::getId(object), atom);
             bool exists = !object.isObject() || object.requireObject()->hasProp(atom);
             if(!exists && object.requireObject()->typeId() == TypeId::Class) {
@@ -2010,17 +2172,28 @@ namespace cial::vm {
         const u16 r2 = read<u16>(ip, pc); // member
         const u16 r3 = read<u16>(ip, pc); // dst
         const auto &val = regs[r1];
-        // 整数成员名（旧版 PropGetByNum，TJS `a[0]` 编译为 GPI+整数名）：数组下标
+        // 整数成员名（旧版 PropGetByNum）在 TJS2 里先字符串化再走通用
+        // PropGet，数组下标只是 Array::PropGet 的实现细节。这里曾把整数键
+        // 硬编码为数组下标，字典/对象的 `dict[1]` 直接抛裸异常。
         if(regs[r2].isInteger()) {
-            auto *arr = val.isObject() ? dynamic_cast<Array *>(val.asObject().unwrap()) : nullptr;
-            if(!arr)
-                throw std::runtime_error("integer member access expects an array");
-            // TJS2 ARRAY_GET_VAL（tjsArray.cpp:1383-1390）：读越界得到 void，
-            // 不抛异常。KAG 用 `arr[i]` 做存在性探测，依赖该语义。
-            const auto i = regs[r2].asInteger().unwrap();
-            const size_t pos = arrayIndex(i, arr->elements.size());
-            regs[r3] = pos == npos ? Value{} : arr->elements[pos];
-            return DispatchRet::Continue;
+            if(auto *arr = val.isObject() ? dynamic_cast<Array *>(val.asObject().unwrap()) : nullptr) {
+                // TJS2 ARRAY_GET_VAL（tjsArray.cpp:1383-1390）：读越界得到 void，
+                // 不抛异常。KAG 用 `arr[i]` 做存在性探测，依赖该语义。
+                const auto i = regs[r2].asInteger().unwrap();
+                const size_t pos = arrayIndex(i, arr->elements.size());
+                regs[r3] = pos == npos ? Value{} : arr->elements[pos];
+                return DispatchRet::Continue;
+            }
+            if(!val.isObject()) {
+                // 非对象值的整数成员名没有可查的类型表，按缺失处理。
+                regs[r3] = Value{};
+                return DispatchRet::Continue;
+            }
+            // 非数组对象：落到字符串键路径。
+        }
+        if(!regs[r2].isString()) {
+            if(const auto r = regs[r2].toString(); r.isFailed())
+                throw r.getErr();
         }
         const String &name = *regs[r2].asString().unwrap();
         propGetMember(*this, cur, val, rt.atomTable.intern(name), regs[r3], pc);
@@ -2053,6 +2226,10 @@ namespace cial::vm {
                 return DispatchRet::Continue;
             }
         }
+        // 非原生成员（脚本方法/property 闭包/getter 结果）：接收者仍是
+        // 被读取的对象。此前这里写 void，导致调用时 this 回落到调用者的
+        // this（KAG 的 `orig = this.diffOrigLoadImages; orig(...)` 与
+        // with(...) 里的方法调用都依赖 this == 原对象）。
         regs[receiver] = Value{};
         propGetMember(*this, cur, value, atom, regs[dst], pc);
         return DispatchRet::Continue;
@@ -2071,26 +2248,30 @@ namespace cial::vm {
         const u16 r2 = read<u16>(ip, pc); // member
         const u16 r3 = read<u16>(ip, pc); // src
         const auto &objVal = regs[r1];
-        // 整数成员名（旧版 PropSetByNum）：数组下标写，越界自动扩展补 void
+        // 整数成员名（旧版 PropSetByNum）：同 GProp，先字符串化，只有 Array
+        // 把它当写下标（越界自动扩展补 void）；字典按字符串键写入。
         if(regs[r2].isInteger()) {
+            if(auto *arr = objVal.isObject() ? dynamic_cast<Array *>(objVal.asObject().unwrap()) : nullptr) {
+                const auto i = regs[r2].asInteger().unwrap();
+                if(i >= 0) {
+                    const auto u = static_cast<u64>(i);
+                    if(u >= arr->elements.size())
+                        arr->elements.resize(static_cast<size_t>(u) + 1);
+                    arr->elements[static_cast<size_t>(u)] = regs[r3];
+                } else {
+                    const auto u = static_cast<u64>(-i);
+                    if(u == 0 || u > arr->elements.size())
+                        throw std::runtime_error("array index out of range");
+                    arr->elements[arr->elements.size() - static_cast<size_t>(u)] = regs[r3];
+                }
+                return DispatchRet::Continue;
+            }
             if(!objVal.isObject())
                 throw std::runtime_error("dprop obj is not object");
-            auto *arr = dynamic_cast<Array *>(objVal.asObject().unwrap());
-            if(!arr)
-                throw std::runtime_error("integer member access expects an array");
-            const auto i = regs[r2].asInteger().unwrap();
-            if(i >= 0) {
-                const auto u = static_cast<u64>(i);
-                if(u >= arr->elements.size())
-                    arr->elements.resize(static_cast<size_t>(u) + 1);
-                arr->elements[static_cast<size_t>(u)] = regs[r3];
-            } else {
-                const auto u = static_cast<u64>(-i);
-                if(u == 0 || u > arr->elements.size())
-                    throw std::runtime_error("array index out of range");
-                arr->elements[arr->elements.size() - static_cast<size_t>(u)] = regs[r3];
-            }
-            return DispatchRet::Continue;
+        }
+        if(!regs[r2].isString()) {
+            if(const auto r = regs[r2].toString(); r.isFailed())
+                throw r.getErr();
         }
         const String &name = *regs[r2].asString().unwrap();
         if(propSetMember(*this, objVal, rt.atomTable.intern(name), regs[r3], pc)) {
@@ -2389,10 +2570,19 @@ namespace cial::vm {
     // 对象挂 Runtime handle 保 GC，帧释放/异常 unwind 时随帧截断
     DISPATCH_OP_METHOD(WithPush) {
         const u16 r1 = read<u16>(ip, pc);
+        // TJS2 的 with 接受任意表达式；非对象（void/null）时这段 with 体
+        // 只是没有附加查找基座，不应中断脚本。压 nullptr 占位保持
+        // WithPop 与帧 withDepth 的配对（KAG 的
+        // `with (未创建的全局) { ... }` 依赖该容错）。
         if(!regs[r1].isObject()) {
-            throw std::runtime_error("with expects an object");
+            withStack.push_back(nullptr);
+            return DispatchRet::Continue;
         }
         auto *obj = regs[r1].requireObject();
+        if(!obj) {
+            withStack.push_back(nullptr);
+            return DispatchRet::Continue;
+        }
         rt.addHandleVal(obj);
         withStack.push_back(obj);
         return DispatchRet::Continue;
@@ -2400,7 +2590,8 @@ namespace cial::vm {
 
     DISPATCH_OP_METHOD(WithPop) {
         if(!withStack.empty()) {
-            rt.removeHandleVal(withStack.back());
+            if(withStack.back())
+                rt.removeHandleVal(withStack.back());
             withStack.pop_back();
         }
         return DispatchRet::Continue;
@@ -2410,10 +2601,15 @@ namespace cial::vm {
     // TJS2 顶层裸词链语义（语料 test_with 的 .gvarl = 7 写全局）
     DISPATCH_OP_METHOD(GetWith) {
         const u16 r1 = read<u16>(ip, pc);
-        if(withStack.empty())
-            regs[r1] = Value{ context.global() };
-        else
-            regs[r1] = Value{ withStack.back() };
+        // 跳过 WithPush 为 void/null 表达式压入的占位（内层 with 无基座时
+        // 裸词链仍应看到外层 with 的对象）；全空时按 TJS2 顶层语义落到 global。
+        for(auto it = withStack.rbegin(); it != withStack.rend(); ++it) {
+            if(*it) {
+                regs[r1] = Value{ *it };
+                return DispatchRet::Continue;
+            }
+        }
+        regs[r1] = Value{ context.global() };
         return DispatchRet::Continue;
     }
 

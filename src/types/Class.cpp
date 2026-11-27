@@ -55,7 +55,8 @@ namespace cial {
             }
             for(const Atom parent : current->extends | std::views::reverse) {
                 if(!state.globalHas(parent)) continue;
-                const Value base = state.global(parent);
+                // 基类名可能指向惰性 property，必须解引用 getter。
+                const Value base = state.resolveGlobalBase(parent, state.getPC());
                 if(base.isObject() && !base.isNull()) {
                     if(auto *klass = dynamic_cast<ClassObject *>(base.requireObject())) {
                         if(auto *method = self(klass->meta, self)) return method;
@@ -97,7 +98,9 @@ namespace cial {
 
                 // 先递归初始化当前类的所有基类 (Base classes first)
                 for(Atom ext : currentClass->meta->extends) {
-                    auto *parent = dynamic_cast<ClassObject *>(vmState.global(ext).asObject().unwrap());
+                    const Value base = vmState.resolveGlobalBase(ext, vmState.getPC());
+                    auto *parent =
+                        base.isObject() && !base.isNull() ? dynamic_cast<ClassObject *>(base.requireObject()) : nullptr;
                     if(parent) {
                         self_ref(parent, self_ref);
                     }
@@ -133,7 +136,9 @@ namespace cial {
             // 3. 执行流程
             // 首先，遍历当前类 clazz 的 extends 向量
             for(Atom ext : clazz->meta->extends) {
-                auto *baseClass = dynamic_cast<ClassObject *>(vmState.global(ext).asObject().unwrap());
+                const Value base = vmState.resolveGlobalBase(ext, vmState.getPC());
+                auto *baseClass =
+                    base.isObject() && !base.isNull() ? dynamic_cast<ClassObject *>(base.requireObject()) : nullptr;
                 initRecursive(baseClass, initRecursive);
             }
 
@@ -199,10 +204,10 @@ namespace cial {
 
                     if(extName == meta->constructor->name) {
                         invokeClassScript(meta->constructor, dataObject, vmState, argCount);
-                        const Value extVal = vmState.global(extName);
-                        assert(extVal.isObject());
-                        auto *clazzObject = dynamic_cast<ClassObject *>(extVal.asObject().unwrap());
-                        dataObject->setSuperClass(extName, clazzObject);
+                        // 这里正在调用的 `this` 就是已解析的基类对象，无需再读
+                        // 全局名（那会再执行一次惰性 property getter，甚至在
+                        // 槽位已换成 void 时崩在 asObject().unwrap()）。
+                        dataObject->setSuperClass(extName, this);
                         vmState.pop(argCount);
                         vmState.regRef(ret) = Value{ dataObject };
                         return;
@@ -291,6 +296,25 @@ namespace cial {
         if(const auto it = _props.find(a); it != _props.end())
             return it->second;
 
+        // 类对象上的**可调用**成员优先于类定义里的方法表：TJS2 的类方法本身
+        // 就是类对象上的成员，`SomeClass.method = function(){...}` 之后所有
+        // 实例都必须看到覆盖（KAG 的 diffimage.tjs 用 with(global.Layer) 重写
+        // Layer.loadImages，实例调用必须走重写版）。
+        // 只直查 _props 里的可调用值：类对象还存放字段默认值等非方法槽，
+        // 无条件优先会遮蔽实例同名字段；也不能走 ClassObject::getProp，
+        // 它在未命中时抛异常。
+        if(_class) {
+            const auto &classSlots = _class->props();
+            if(const auto it = classSlots.find(a); it != classSlots.end()) {
+                const auto &candidate = it->second;
+                if(candidate.isObject() && !candidate.isNull()) {
+                    const auto type = candidate.requireObject()->typeId();
+                    if(type == TypeId::Function || type == TypeId::NativeFunction || type == TypeId::Property)
+                        return candidate;
+                }
+            }
+        }
+
         if(auto *meta = findClassMethod(*_vmState, _class->meta, a)) {
             const auto fun = _vmState->context.rt().create<Function>(meta);
             fun->thisObj = this;
@@ -300,7 +324,10 @@ namespace cial {
         if(_nativeBase && _nativeBase->hasProp(a))
             return _nativeBase->getProp(a);
 
-        throw std::runtime_error("in data object Not found property");
+        // TJS2 读取不存在的成员得到 void，不抛异常。KAG 依赖这一点做会话级
+        // 探测（`typeof KAGPlugin`、`conductor.curStorage` 在插件缺失时），
+        // 抛裸异常会直接中断整个脚本。
+        return Value{};
     }
 
     bool DataObject::hasProp(const Atom a) const {

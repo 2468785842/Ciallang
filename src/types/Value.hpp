@@ -14,6 +14,7 @@
 
 #include <cstddef>
 #include <fmt/ostream.h>
+#include <source_location>
 
 #include "Types.hpp"
 
@@ -211,10 +212,11 @@ namespace cial {
         [[nodiscard]] bool isNull() const noexcept { return isObject() && _data.object == nullptr; }
 
         // asObject() 保留可空闭包语义；只有需要分派成员/调用时才要求有效对象。
-        [[nodiscard]] CIAL_INLINE Object *requireObject() const {
+        [[nodiscard]] CIAL_INLINE Object *
+        requireObject(std::source_location loc = std::source_location::current()) const {
             if(isObject() && _data.object)
                 return _data.object;
-            return requireObjectSlow();
+            return requireObjectSlow(loc);
         }
 
         [[nodiscard]] const char *name() const;
@@ -325,7 +327,7 @@ namespace cial {
         [[nodiscard]] Ret<bool> greaterThan(const Value &value) const noexcept;
 
     private:
-        CIAL_COLD_NOINLINE Object *requireObjectSlow() const;
+        CIAL_COLD_NOINLINE Object *requireObjectSlow(std::source_location loc) const;
         friend struct Constant; // 常量字符串负载缓存直接装配 Value
 
         struct Data {

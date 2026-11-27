@@ -15,6 +15,9 @@ namespace cial::stdlib {
 
     void registerArrayLib(Context &context);
 
+    // assign(source)：清空后用源数组复制或字典展开
+    Value arrayAssign(VM *vm, const Value &thisObj, size_t argCount, Value *args);
+
     // add(item)：尾部追加一个元素并返回它的索引（TJS2 Array.add）
     Value arrayAdd(VM *vm, const Value &thisObj, size_t argCount, Value *args);
 

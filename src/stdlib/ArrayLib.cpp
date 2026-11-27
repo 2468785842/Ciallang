@@ -8,6 +8,7 @@
 #include "ArrayLib.hpp"
 
 #include "types/Array.hpp"
+#include "types/Dictionary.hpp"
 #include "types/TypeConverter.hpp"
 #include "vm/VM.hpp"
 
@@ -20,9 +21,11 @@ namespace cial::stdlib {
         };
         context.nativeType<Array>()
             .doc("动态数组；支持字面量 []、下标访问、push/pop/sort 等。")
+            .method("assign"_str, &stdlib::arrayAssign,
+                    api::signature({ { .name = "source", .type = "any" } }, "void",
+                                   "清空后用源数组或字典重建（字典展平为 name/value 序列）。"))
             .method("find"_str, &stdlib::arrayFind,
-                    api::signature({ { .name = "item", .type = "any" },
-                                     { .name = "start", .type = "Integer" } },
+                    api::signature({ { .name = "item", .type = "any" }, { .name = "start", .type = "Integer" } },
                                    "Integer", "返回首次出现的下标，找不到为 -1。"))
             .method("add"_str, &stdlib::arrayAdd,
                     api::signature({ { .name = "item", .type = "any" } }, "Integer",
@@ -164,6 +167,33 @@ namespace cial::stdlib {
                 return Value{ Integer{ static_cast<Integer>(i) } };
         }
         return Value{ Integer{ -1 } };
+    }
+
+    Value arrayAssign(VM *vm, const Value &thisObj, const size_t argCount, Value *args) {
+        auto *arr = asArray(thisObj);
+        arr->elements.clear();
+        if(argCount < 1 || !args[0].isObject() || args[0].isNull())
+            return Value{};
+        auto *source = args[0].requireObject();
+        if(source->typeId() == TypeId::Array) {
+            const auto *other = static_cast<Array *>(source);
+            arr->elements.assign(other->elements.begin(), other->elements.end());
+            return Value{};
+        }
+        // TJS2 tTJSArrayNI::Assign：非数组经 EnumMembers 展开为 name, value 对。
+        // KAG 的 foreach(dict, func) 用 names.assign(dict) 遍历字典。
+        if(source->typeId() == TypeId::Dictionary) {
+            const auto *dict = static_cast<Dictionary *>(source);
+            for(const auto &[atom, value] : dict->members) {
+                const auto *entry = vm->rt().atomTable.get(atom);
+                if(!entry || !entry->str)
+                    continue;
+                arr->elements.push_back(Value{ String{ *entry->str } });
+                arr->elements.push_back(value);
+            }
+            return Value{};
+        }
+        return Value{};
     }
 
     Value arrayAdd(VM *, const Value &thisObj, const size_t argCount, Value *args) {

@@ -21,9 +21,11 @@
 
 namespace cial {
 
-    Object *Value::requireObjectSlow() const {
+    Object *Value::requireObjectSlow(std::source_location loc) const {
         // 错误路径保留 asObject 的类型转换协议；null 单独报告对象访问错误。
-        auto *object = asObject().unwrap();
+        // source_location 由 requireObject 的默认参数捕获，诊断里能直接看到
+        // 是哪个调用点把非对象值当对象用了。
+        auto *object = asObject().unwrap(loc);
         if(!object)
             throw std::runtime_error("null object access");
         return object;
@@ -104,8 +106,15 @@ namespace cial {
                 return false;
             case ValueType::Object:
                 return _data.object != nullptr;
-            case ValueType::String:
-                return asInteger().value() != 0;
+            case ValueType::String: {
+                // TJS2 tTJSVariant::operator bool：字符串取 AsInteger() != 0，
+                // 而 tTJSVariantString::ToInteger 对非数字串得到 0 而非报错。
+                // 这里曾直接 asInteger().value()，非数字串（"x"）转化失败时
+                // 命中 Ret::value() 的断言并 abort——KAG 的条件表达式大量
+                // 使用 `typeof x != "undefined"` 这类字符串真值判断。
+                const auto integer = asInteger();
+                return !integer.isFailed() && integer.value() != 0;
+            }
             case ValueType::Octet:
                 return _data.octet != nullptr;
             case ValueType::Integer:

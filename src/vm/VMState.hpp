@@ -88,6 +88,14 @@ namespace cial::vm {
         [[nodiscard]] Value global(const std::string &name) const;
 
         void global(const std::string &name, const Value &value) const;
+
+        // 取全局名并解引用 property getter，返回可直接用的值。
+        // 基类解析（Super/findClassMethod/initClassFields）必须走这条路径：
+        // KAG 用 `property X { getter() { KAGLoadScript(...); return global.X; } }`
+        // 惰性注册系统类，裸 global() 只会拿到 Property 对象本身或 void，
+        // 于是 `extends X` / `super.X(...)` 解析成不可调用值。
+        // 只解引用一层，避免 getter 自我替换槽位时无限递归。
+        [[nodiscard]] Value resolveGlobalBase(Atom atom, u64 resumePc);
         [[nodiscard]] bool hasThis(Atom atom) const;
         [[nodiscard]] Value getThis(Atom atom) const;
         void setThis(Atom atom, const Value &v) const;
@@ -138,7 +146,9 @@ namespace cial::vm {
             --_stackTop;
             // with 上下文随帧截断（unwind / 正常返回共用此路径）
             while(withStack.size() > _callStack[_stackTop].withDepth) {
-                rt.removeHandleVal(withStack.back());
+                // WithPush 对 void/null 表达式压 nullptr 占位，没有 handle 可摘。
+                if(withStack.back())
+                    rt.removeHandleVal(withStack.back());
                 withStack.pop_back();
             }
             // 先出栈再取新栈顶；栈清空时 _curFrame 置空，

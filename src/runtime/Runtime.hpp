@@ -14,6 +14,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <ranges>
 #include <utility>
 
@@ -107,6 +108,13 @@ namespace cial {
         // test/exec 的 RegExp 实例（失败也更新；match/replace 不更新）。
         // 持有 GC 对象的全局数据，接入下方 collectMark 标记
         MarkSweepHeader *lastRegExp{};
+
+        // `func incontextof obj` 的宿主换绑钩子：Ciallang 不认识的宿主可调用
+        // 对象（例如 krkr2 桥接的 HostObject）由注册方返回一个以 newThis 为
+        // 接收者的新可调用对象；返回 nullptr 表示不支持（VmState 报类型错误）。
+        // 用回调而不是在 Object 上加虚函数，是因为宿主桥接在独立库里编译，
+        // 不应把宿主类型带进 VM 核心头。
+        std::function<Object *(Object *callable, Object *newThis)> hostRebindHook{};
 
         explicit Runtime() = default;
         ~Runtime() { markSweep.destroyObjects(); } // handles 等成员仍存活时析构原生闭包

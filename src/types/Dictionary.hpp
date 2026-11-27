@@ -42,7 +42,9 @@ namespace cial {
         Value getProp(Atom a) override {
             if(const auto it = members.find(a); it != members.end())
                 return it->second;
-            throw std::runtime_error("in dictionary Not found member");
+            // TJS2 的字典成员读取未命中得到 void：KAG 用 `info.menu` 探测
+            // 可选键，缺失时不应中断脚本。
+            return Value{};
         }
 
         [[nodiscard]] bool hasProp(Atom a) const override { return members.contains(a); }

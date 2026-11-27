@@ -4,10 +4,10 @@
 #pragma once
 
 #include <cassert>
+#include <source_location>
 #ifdef CIAL_RET_DIAGNOSTICS
 #include <array>
 #include <mutex>
-#include <source_location>
 #include <sstream>
 #include <stdexcept>
 #include <string>

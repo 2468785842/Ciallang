@@ -194,61 +194,135 @@ namespace cial::inter {
         }
 
         if(node->token.type() == Swap) {
-            const auto lVarExpr = dynamic_cast<const syntax::IdentifierExprNode *>(node->lhs);
-            const auto rVarExpr = dynamic_cast<const syntax::IdentifierExprNode *>(node->rhs);
-            if(!rVarExpr || !lVarExpr) {
-                // TODO: 类的属性替换需要以后添加
-                error("isn't support operator", node->location);
+            // tjs.y: priority_expr "<->" priority_expr。两侧可为局部变量、全局名、
+            // 成员或下标（KAG 写 `win.unknownHandler <-> hand;`）。
+            // 求值顺序：先读左、再读右、然后写左、写右。
+            struct Slot {
+                bool local{ false };
+                Register localReg{ 0 };
+                Atom globalName{};
+                bool isGlobal{ false };
+                bool isMember{ false };
+                Register objReg{ 0 };
+                Atom memberName{};
+                bool isIndex{ false };
+                Register keyReg{ 0 };
+            };
+            auto isIdentifier = [](const syntax::ExprNode *n) {
+                return dynamic_cast<const syntax::IdentifierExprNode *>(n) != nullptr;
+            };
+            auto prepare = [&](const syntax::ExprNode *expr, Slot &slot) -> bool {
+                if(const auto *id = dynamic_cast<const syntax::IdentifierExprNode *>(expr)) {
+                    const Atom name = getAtomFromToken(id->token);
+                    if(const auto *var = resolveLocalVariable(name)) {
+                        slot.local = true;
+                        slot.localReg = var->reg;
+                        return true;
+                    }
+                    slot.isGlobal = true;
+                    slot.globalName = name;
+                    return true;
+                }
+                if(const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(expr);
+                   member && member->token.type() == syntax::TokenType::Dot) {
+                    const auto *name = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
+                    if(!name)
+                        return false;
+                    slot.isMember = true;
+                    slot.memberName = getAtomFromToken(name->token);
+                    return expectValue(member->lhs, slot.objReg);
+                }
+                if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(expr)) {
+                    slot.isIndex = true;
+                    return expectValue(index->lhs, slot.objReg) && expectValue(index->index, slot.keyReg);
+                }
+                return false;
+            };
+            auto read = [&](Slot &slot, Register dst) {
+                if(slot.local) {
+                    _chunk->emit<DLocal>(slot.localReg, dst);
+                } else if(slot.isGlobal) {
+                    // 裸名按当前 this 解析（字段优先），未命中由 getThis 回落全局；
+                    // 直接用 GGlobal 会漏掉实例字段（custom.tjs 的 `_page <-> v`）。
+                    _chunk->emit<GThis>(slot.globalName, dst);
+                } else if(slot.isMember) {
+                    _chunk->emit<GPropC>(slot.objReg, slot.memberName, dst);
+                } else {
+                    _chunk->emit<GetIndex>(slot.objReg, slot.keyReg, dst);
+                }
+            };
+            auto write = [&](Slot &slot, Register src) {
+                if(slot.local) {
+                    _chunk->emit<DLocal>(src, slot.localReg);
+                } else if(slot.isGlobal) {
+                    _chunk->emit<DThis>(slot.globalName, src);
+                } else if(slot.isMember) {
+                    _chunk->emit<DPropC>(slot.objReg, slot.memberName, src);
+                } else {
+                    _chunk->emit<SetIndex>(slot.objReg, slot.keyReg, src);
+                }
+            };
+            auto release = [&](Slot &slot) {
+                if(slot.isMember || slot.isIndex) {
+                    freeRegister(slot.objReg);
+                    if(slot.isIndex)
+                        freeRegister(slot.keyReg);
+                }
+            };
+
+            Slot leftSlot{}, rightSlot{};
+            if(!prepare(node->lhs, leftSlot) || !prepare(node->rhs, rightSlot)) {
+                error("swap expects assignable operands", node->location);
                 return;
             }
-            const Atom lVarName = getAtomFromToken(lVarExpr->token);
-            const Atom rVarName = getAtomFromToken(rVarExpr->token);
-            auto *lVar = resolveLocalVariable(lVarName);
-            auto *rVar = resolveLocalVariable(rVarName);
-            auto dst = allocateRegister();
-            OptReg lVarReg{};
-            if(lVar) {
-                lVarReg = lVar->reg;
-            } else {
-                lVarReg = allocateRegister();
-                loadGlobal(lVarName, *lVarReg);
-            }
-            _chunk->emit<DLocal>(*lVarReg, dst);
-            OptReg rVarReg{};
-
-            if(rVar) {
-                rVarReg = rVar->reg;
-            } else {
-                rVarReg = allocateRegister();
-                loadGlobal(rVarName, *rVarReg);
-            }
-
-            if(lVar) {
-                _chunk->emit<DLocal>(*rVarReg, *lVarReg);
-            } else {
-                storeGlobal(lVarName, *rVarReg);
-            }
-
-            if(rVar) {
-                _chunk->emit<DLocal>(dst, rVar->reg);
-            } else {
-                storeGlobal(rVarName, dst);
-            }
-            // tjs.y 的 swap 在需要结果值时是编译错误（TJSCannotGetResult）；
-            // 但 `a <-> b, c <-> d;` 作为语句时逗号右操作数会被要求给值。
-            // 语句上下文只关心副作用，这里给出 dst（交换前的左侧旧值），
-            // 调用方若不使用该值不会产生可观察差异。
-            if(optReg) {
-                freeRegister(dst);
+            const auto leftValue = allocateRegister();
+            const auto rightValue = allocateRegister();
+            read(leftSlot, leftValue);
+            read(rightSlot, rightValue);
+            write(leftSlot, rightValue);
+            write(rightSlot, leftValue);
+            release(leftSlot);
+            release(rightSlot);
+            freeRegister(leftValue);
+            freeRegister(rightValue);
+            // tjs.y 的 swap 没有结果值；表达式上下文里给占位值，
+            // 语句上下文（`a <-> b, c <-> d;`）不会观察它。
+            if(optReg)
                 optReg = allocateRegister();
+            if(optReg)
                 _chunk->emit<LoadImm>(*optReg, 0);
-            }
             return;
         }
 
         Register src1{ 0 };
         if(!expectValue(node->lhs, src1))
             return;
+
+        // tjs.y：`||` / `&&` 短接求值，且结果是**操作数本身**而非布尔。
+        // OR 在左值为真时跳过右侧，AND 在左值为假时跳过右侧。
+        // 原先编译成 LOr/LAnd 位式求值，右侧副作用总被执行，KAG 的
+        // `typeof x == "undefined" || !x` 这类守卫因此失效。
+        if(node->token.type() == LogicalOr || node->token.type() == LogicalAnd) {
+            const bool isOr = node->token.type() == LogicalOr;
+            const auto dst = allocateRegister();
+            _chunk->emit<DLocal>(src1, dst);
+            _chunk->emit<Test>(dst);
+            // OR 左值为真 → 跳过右侧；AND 左值为假 → 跳过右侧。
+            const size_t skipRight = _chunk->emit<NOP>();
+            Register src2{ 0 };
+            if(!expectValue(node->rhs, src2))
+                return;
+            _chunk->emit<DLocal>(src2, dst);
+            // 落点取在右侧代码之后：makeLabel 指向下一条待发射指令。
+            const auto afterRight = makeLabel();
+            if(isOr)
+                _chunk->repl<JmpE>(skipRight, afterRight);
+            else
+                _chunk->repl<JmpNE>(skipRight, afterRight);
+            freeRegister(src2);
+            optReg = dst;
+            return;
+        }
 
         Register src2{ 0 };
         if(!expectValue(node->rhs, src2))
@@ -827,7 +901,12 @@ namespace cial::inter {
             // 局部变量必须写回，否则 ++/-- 永远不生效
             _chunk->emit<DLocal>(dst, src2);
             freeRegister(src1);
-            freeRegister(dst);
+            // 前缀表达式的结果就是 dst，必须由调用方持有到读走为止。
+            // 无条件释放会让后续求值复用该寄存器（KAG 的
+            // `grpMap[.groupTag] = .group = ++grp` 里 `.group` 的 with 接收者
+            // 就把 ++grp 的新值寄存器覆盖成 MenuItem 实例）。
+            if(postfix)
+                freeRegister(dst);
             // 前缀值=新值 dst；后缀仅在需要时给出旧值
             if(needOld)
                 optReg = oldReg;
@@ -874,7 +953,9 @@ namespace cial::inter {
             _chunk->emit<DThis>(identifier, dst);
         }
         freeRegister(src2);
-        freeRegister(dst);
+        // 同局部分支：前缀结果 dst 归调用方持有，只有后缀可立即释放。
+        if(postfix)
+            freeRegister(dst);
         if(needOld)
             optReg = oldReg;
         else if(postfix)
@@ -1055,7 +1136,7 @@ namespace cial::inter {
 
             _chunk->emit<DerefSet>(propReg, src);
             freeRegister(propReg);
-            freeRegister(src);
+            // src 是赋值表达式的值；由调用方持有，不能提前释放。
             optReg = src;
             return;
         }
@@ -1082,7 +1163,7 @@ namespace cial::inter {
                     _chunk->emit<DPropRawC>(targetReg, name, src);
                     freeRegister(targetReg);
                 }
-                freeRegister(src);
+                // src 是赋值表达式的值；由调用方持有，不能提前释放。
                 optReg = src;
                 return;
             }
@@ -1102,7 +1183,7 @@ namespace cial::inter {
             _chunk->emit<DPropRawC>(
                 objReg, getAtomFromToken(dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs)->token), src);
             freeRegister(objReg);
-            freeRegister(src);
+            // src 是赋值表达式的值；由调用方持有，不能提前释放。
             optReg = src;
             return;
         }
@@ -1121,7 +1202,9 @@ namespace cial::inter {
             _chunk->emit<SetIndex>(objReg, idxReg, src);
             freeRegister(idxReg);
             freeRegister(objReg);
-            freeRegister(src);
+            // src 是赋值表达式的值；先交给调用方，不能在这里释放，
+            // 否则外层 `var local = obj[i] = expr` 会读到被复用/覆写的寄存器，
+            // 得到 void（KAG 的 `var mask = win[tag] = new Layer(...)`）。
             optReg = src;
             return;
         }
@@ -1190,15 +1273,17 @@ namespace cial::inter {
                 return;
 
             if(isTopScope()) {
-                freeRegister(src);
+                // 先写入再释放：storeGlobal 仍要读 src，提前 freeRegister 会让
+                // 后续求值复用该寄存器，把刚算出的初值覆盖掉。
                 storeGlobal(identifier, src);
+                freeRegister(src);
                 return;
             }
 
             // already have this variable, in same scope
             if(const auto variable = resolveCurrentLocalVariable(identifier)) {
-                freeRegister(src);
                 _chunk->emit<DLocal>(src, variable->reg);
+                freeRegister(src);
                 return;
             }
 
@@ -1345,8 +1430,11 @@ namespace cial::inter {
                     break;
                 }
                 case MemberKind::Statement: {
+                    // TJS2 的 class_def 是 block：类体语句在**类定义时**对类作用域
+                    // 求值一次。encyclopedia.tjs 的 `with (KAGWindow) {...}` 依赖它；
+                    // 放在实例初始化里会让永不实例化的类丢掉这些副作用。
                     OptReg ignoreReg{};
-                    node->statements[order.index]->generateBytecode(&gen, ignoreReg);
+                    node->statements[order.index]->generateBytecode(this, ignoreReg);
                     if(_r.isFailed())
                         return;
                     break;
@@ -1407,7 +1495,18 @@ namespace cial::inter {
         }
 
         for(const auto *ext : node->extends) {
-            classMeta->extends.push_back(getAtomFromToken(ext->token));
+            const auto parentName = getAtomFromToken(ext->token);
+            classMeta->extends.push_back(parentName);
+            // TJS2 在**类定义期**解析基类名：`class B extends A` 会立即读取 A
+            // 并建立 SuperClassGetter 链。KAG 的 Initialize.tjs 把 KAGPlugin 等
+            // 系统类声明成惰性 property，首次读取才加载对应脚本；只在 new 时
+            // 才查全局会让这里的 extends 取到 void，随后真正的构造调用失败。
+            // 这里在定义点读一次，保持惰性加载的触发时机与 TJS2 一致。
+            {
+                const auto probeReg = allocateRegister();
+                _chunk->emit<GGlobal>(parentName, probeReg);
+                freeRegister(probeReg);
+            }
         }
 
         {
@@ -1853,6 +1952,10 @@ namespace cial::inter {
 
         Register lhsReg{ 0 };
         if(!expectValue(node->lhsExpr, lhsReg)) {
+            // 静默丢弃会让 `x = f() if cond` 形式的副作用凭空消失
+            // （Initialize.tjs 的 global.kag 创建即属此类）。
+            if(!_r.isFailed())
+                error("ternary branch produced no value", node->lhsExpr->location);
             return;
         }
 

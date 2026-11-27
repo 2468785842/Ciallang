@@ -648,6 +648,89 @@ TEST_CASE("SDK reads an out-of-range array index as void", "[sdk]") {
     REQUIRE(value->isVoid());
 }
 
+TEST_CASE("SDK compares a typeof result against the undefined string", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var absent = typeof global.noSuchEntry;", result);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result eq;
+    auto value = engine.execute("absent == \"undefined\"", eq, "host://typeof-eq", true);
+    REQUIRE_FALSE(eq.isFailed());
+    REQUIRE(value->asBool());
+    Common::Result strict;
+    auto strictValue = engine.execute("absent === \"undefined\"", strict, "host://typeof-eq-strict", true);
+    REQUIRE_FALSE(strict.isFailed());
+    REQUIRE(strictValue->asBool());
+}
+
+TEST_CASE("SDK runs a guarded assignment whose condition reads typeof", "[sdk]") {
+    // Initialize.tjs: global.kag = new KAGWindow() if typeof global.kag == "undefined";
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class KAG { function KAG() { marker = 1; } var marker; }"
+                                  "global.kag = new KAG() if typeof global.kag == \"undefined\";",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto typeName = engine.execute("typeof global.kag", check, "host://guarded-kag", true);
+    REQUIRE_FALSE(check.isFailed());
+    UNSCOPED_INFO("typeof global.kag = " << typeName->asString().unwrap()->toStdStr());
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "Object");
+}
+
+TEST_CASE("SDK resolves a global class through a bare name in a class body", "[sdk]") {
+    // encyclopedia.tjs runs 'with (KAGWindow) { .checkRubyTag = ... }' at class-body level.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Target {"
+                                  " function checkRubyTag(tag) { return 1; }"
+                                  " function Target() {}"
+                                  "}"
+                                  "class Outer {"
+                                  " function Outer() {}"
+                                  " with (Target) { .origCheckRubyTag = .checkRubyTag; }"
+                                  "}"
+                                  "var instance = new Outer();",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto orig = engine.execute("typeof Target.origCheckRubyTag", check, "host://class-body-with", true);
+    for(const auto &message : check.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(orig->asString().unwrap()->toStdStr() == "Object");
+}
+
+TEST_CASE("SDK assigns dot members inside a with block", "[sdk]") {
+    // encyclopedia.tjs: with (KAGWindow) { .checkRubyTag = function(tag) {...}; }
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class K {"
+                                  " function checkRubyTag(tag) { return 1; }"
+                                  " function K() {}"
+                                  "}"
+                                  "with (K) {"
+                                  " .origCheckRubyTag = .checkRubyTag;"
+                                  " .checkRubyTag = function(tag) { return tag; };"
+                                  "}",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result original;
+    auto orig = engine.execute("typeof K.origCheckRubyTag", original, "host://with-assign-orig", true);
+    REQUIRE_FALSE(original.isFailed());
+    REQUIRE(orig->asString().unwrap()->toStdStr() == "Object");
+    Common::Result replaced;
+    auto value = engine.execute("K.checkRubyTag(7)", replaced, "host://with-assign-new", true);
+    REQUIRE_FALSE(replaced.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 7);
+}
+
 TEST_CASE("SDK runs a guarded construction with trailing if", "[sdk]") {
     // Initialize.tjs: global.kag = new KAGWindow() if typeof global.kag == "undefined";
     Engine engine;
@@ -801,6 +884,24 @@ TEST_CASE("SDK assigns to a getter-only property by replacing the member", "[sdk
     REQUIRE(after->asInteger().unwrap() == 5);
 }
 
+TEST_CASE("SDK flattens a dictionary with Array.assign", "[sdk]") {
+    // Utils.tjs: names.assign(dict); then foreach walks name/value pairs.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var d = %[]; d[\"a\"] = 1; d[\"b\"] = 2;"
+                                  "var names = []; names.assign(d);"
+                                  "var src = [7, 8]; var copy = []; copy.assign(src);",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto counts =
+        engine.execute("[names.count, copy.count, copy[0], copy[1]].join(\",\")", check, "host://array-assign", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(counts->asString().unwrap()->toStdStr() == "4,2,7,8");
+}
+
 TEST_CASE("SDK appends with Array.add and searches with Array.find", "[sdk]") {
     // KAG's Override.tjs: afterInitCallback.add(%[mode:"callback", callback:func]);
     Engine engine;
@@ -819,6 +920,23 @@ TEST_CASE("SDK appends with Array.add and searches with Array.find", "[sdk]") {
                                  check, "host://array-add-find", true);
     REQUIRE_FALSE(check.isFailed());
     REQUIRE(values->asString().unwrap()->toStdStr() == "0,1,1,-1,2");
+}
+
+TEST_CASE("SDK swaps a member with a local variable", "[sdk]") {
+    // encyclopedia.tjs: win.unknownHandler <-> hand;
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var win = %[]; win.unknownHandler = 1;"
+                                  "var hand = 2;"
+                                  "win.unknownHandler <-> hand;",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto values = engine.execute("[win.unknownHandler, hand].join(\",\")", check, "host://swap-member", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(values->asString().unwrap()->toStdStr() == "2,1");
 }
 
 TEST_CASE("SDK swaps variables inside statement-level expressions", "[sdk]") {
@@ -903,6 +1021,9 @@ TEST_CASE("SDK parses a qualified base class expression", "[sdk]") {
 
 TEST_CASE("SDK executes class body statements before guarded finalizers", "[sdk]") {
     // HistoryLayer.tjs: a class-body expression precedes the guarded finalizer.
+    // TJS2 的 class_def 是普通 block：类体语句在**类定义时**执行一次，实例字段
+    // 只取声明初值。因此 initializations 为 1，而实例的 wwFollowing 仍是 "a"
+    // （Statement 里的 += 作用于类作用域，不会改写下一次实例的字段）。
     const char *code = R"(var initializations = 0;
 class H {
     var wwFollowing = "a";
@@ -936,7 +1057,7 @@ var observed = [before, initializations, first.wwFollowing, first.after,
     Common::Result expression;
     auto observed = engine.execute("observed", expression, "host://class-body-result", true);
     REQUIRE_FALSE(expression.isFailed());
-    REQUIRE(observed->asString().unwrap()->toStdStr() == "0,2,ab,abc,ab,abc");
+    REQUIRE(observed->asString().unwrap()->toStdStr() == "1,1,a,ac,a,ac");
 }
 
 TEST_CASE("SDK typeof distinguishes missing members from void slots", "[sdk]") {
@@ -1082,4 +1203,197 @@ TEST_CASE("SDK nested storage constructor exceptions preserve caller control flo
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "outer,bad,caught:fault,done");
     REQUIRE(engine.context().stackTop() == 0);
+}
+
+TEST_CASE("SDK short-circuits logical operators and yields the operand", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    // KAG guards rely on three properties at once: `||`/`&&` must not evaluate
+    // the right operand once the left decides the result, the result must be
+    // the deciding operand (not a boolean), and a non-numeric string is
+    // truthy instead of aborting the way an unchecked integer conversion did.
+    auto value = engine.execute(R"((function() {
+        global.side = 0;
+        function bump() { ++side; return 1; }
+        var orShort = (true || bump());
+        var andShort = (false && bump());
+        var orValue = (0 || "abc");
+        var andValue = ("x" && 7);
+        return [side, orShort, andShort, orValue, andValue, ("" || 7), (0 && 9)].join(",");
+    })())",
+                                result, "host://logical-operators", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "0,1,0,abc,x,7,0");
+}
+
+TEST_CASE("SDK treats integer member names as string keys outside arrays", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    // TJS2 spells PropGetByNum as a stringified member name, so a dictionary
+    // keyed by an integer must stay reachable; only Array uses the index path.
+    auto value = engine.execute(R"((function() {
+        var dict = %[];
+        dict[1] = "one";
+        var missing = typeof dict[2];
+        var seen = typeof dict[1];
+        var array = ["a", "b"];
+        return [seen, missing, array[1], typeof array[5]].join(",");
+    })())",
+                                result, "host://integer-member-keys", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "String,undefined,b,undefined");
+}
+
+TEST_CASE("SDK keeps prefix increment results alive across with-receivers", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    // `obj.member = ++counter` must hand the *new* value to the outer store.
+    // Releasing the prefix result register early let the following
+    // `with (item)` receiver generation reuse it, so KAG's
+    // `grpMap[.groupTag] = .group = ++grp` wrote an object into a native int
+    // property instead of a number.
+    auto value = engine.execute(R"((function() {
+        global.grp = 0;
+        global.box = %[];
+        global.item = %[ tag: "root" ];
+        with (item) {
+            .group = ++grp;
+        }
+        return [grp, item.group, typeof item.group].join(",");
+    })())",
+                                result, "host://prefix-increment-receiver", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "1,1,Integer");
+}
+
+TEST_CASE("SDK reads chained dictionary members through class fields", "[sdk][probe676]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class MainWindow {
+            var fore = %[];
+            var back = %[];
+            function MainWindow() {}
+            function setup() {
+                fore = %[ base: 1, messages: [2], layers: [3] ];
+                back = %[ base: 4, messages: [5], layers: [6] ];
+            }
+        }
+        function create(win, par, tag, comp) {
+            return "mask:" + tag + ":" + typeof par + ":" + par;
+        }
+        var kag = new MainWindow();
+        kag.setup();
+        var lay = kag.sqMaskLayer1 = create(kag, kag.fore.base, "SquareMaskLayer1");
+        kag.sqMaskLayer2 = create(kag, kag.back.base, "SquareMaskLayer2", lay);
+        return [lay, kag.sqMaskLayer2, typeof kag.back, typeof kag.back.base].join("|");
+    })())",
+                                result, "host://probe676", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() ==
+            "mask:SquareMaskLayer1:Integer:1|mask:SquareMaskLayer2:Integer:4|Object|Integer");
+}
+
+TEST_CASE("SDK reports a missing method through the call site", "[sdk][probe676b]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Layer {
+            function Layer(win, par) {}
+        }
+        class MainWindow {
+            var fore = %[base: %[]];
+            var back = %[base: %[]];
+        }
+        var kag = new MainWindow();
+        var create = function(win, par, tag, comp) {
+            var mask = win[tag] = new Layer(win, par);
+            if(comp) {
+                mask.assignImages(comp);
+            }
+            return mask;
+        } incontextof global;
+        var lay = kag.sqMaskLayer1 =
+            create(kag, kag.fore.base, "SquareMaskLayer1");
+        var outcome = "no-throw";
+        try {
+            kag.sqMaskLayer2 =
+                create(kag, kag.back.base, "SquareMaskLayer2", lay);
+        } catch(e) {
+            outcome = "threw";
+        }
+        return [lay !== void, kag.sqMaskLayer2 === void, outcome,
+                typeof kag.back].join("|");
+    })())",
+                                result, "host://probe676b", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "1|1|threw|Object");
+}
+
+TEST_CASE("SDK rebinds an extracted host method with incontextof", "[sdk][probe-incontextof]") {
+    Engine engine;
+    Common::Result result;
+    // diffimage.tjs stores a native method on a class object and later calls
+    // `(orig incontextof lay)(...)`, so incontextof must accept a bridged host
+    // method closure, not only SDK Function/NativeFunction/Property.
+    auto value = engine.execute(R"((function() {
+        var target = %[ value: 7 ];
+        var plainFn = function() { return typeof this; };
+        var reboundPlain = (plainFn incontextof target);
+        var arrayMethod = [1, 2].push;
+        var reboundNative = (arrayMethod incontextof target);
+        return [typeof reboundPlain, typeof reboundNative].join(",");
+    })())",
+                                result, "host://incontextof-host-method", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "Object,Object");
+}
+
+// [!mayfail] 记录缺口：`property X { getter(){...} }` 注册的惰性基类，在
+// `class Y extends X` 的定义期读 X 时仍会抛 Unknown exception。真实 KAG
+// （custom.tjs:22 的 KAGEnvCharacterForYuzu）走到这一步；根因尚未定位，
+// 与已修的 super/基类解析路径不同，单独跟踪。
+TEST_CASE("SDK resolves a lazily registered base class through its property", "[sdk][!mayfail]") {
+    Engine engine;
+    Common::Result result;
+    // KAG registers system classes as
+    // `property X { getter() { KAGLoadScript(...); return global.X; } }`.
+    // Deriving from such a name and calling `super.X(...)` must run the getter:
+    // reading the raw global slot yields the Property object (or void), which
+    // makes the call target uncallable.
+    auto value = engine.execute(R"(
+        global.loaded = 0;
+        class Base {
+            function Base(a, b) { trace = "base:" + a + ":" + b; }
+        }
+        property LazyBase { getter() { ++loaded; return Base; } }
+        class Derived extends LazyBase {
+            var trace = "";
+            function Derived() { super.LazyBase(3, 4); }
+        }
+        var d = new Derived();
+        global.probeResult = [loaded > 0, d.trace].join("|");
+    )",
+                                result, "host://lazy-property-base", false);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto probe = engine.execute("probeResult", check, "host://lazy-property-base#r", true);
+    for(const auto &message : check.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(probe->asString().unwrap()->toStdStr() == "1|base:3:4");
 }
