@@ -923,3 +923,46 @@ TEST_CASE("SDK registry initializes missing hook arrays and resolves nested alia
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asInteger().unwrap() == 7);
 }
+
+TEST_CASE("SDK propagates constructor exceptions across nested native calls", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    bool threw = false;
+    try {
+        auto value = engine.execute("class C { function C() { throw \"constructor-fault\"; } }"
+                                    "var c = new C(); global.afterConstructor = 1;", result);
+    } catch(const vm::ScriptExceptionCarrier &error) {
+        threw = true;
+        REQUIRE(error.value.asString().unwrap()->toStdStr() == "constructor-fault");
+    }
+    REQUIRE(threw);
+    REQUIRE(engine.context().stackTop() == 0);
+    Common::Result caught;
+    auto value = engine.execute("(function() { var n = 0; try { new C(); n = 1; }"
+                                "catch(e) { n = 2; } return n; })()", caught, "host://ctor-catch", true);
+    REQUIRE_FALSE(caught.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 2);
+}
+
+TEST_CASE("SDK default constructor arguments preserve caller registers", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Base { function Base(a=1,b=2,c=3,d=4) {} }
+        class Child extends Base { function Child() { super.Base(); } }
+        function ordinary() {
+            var kept = "sentinel";
+            new Base(); new Base();
+            return kept;
+        }
+        function derived() {
+            var kept = "derived";
+            new Child(); new Child();
+            return kept;
+        }
+        return ordinary() + ":" + derived();
+    })())", result, "host://default-ctor-registers", true);
+    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "sentinel:derived");
+}

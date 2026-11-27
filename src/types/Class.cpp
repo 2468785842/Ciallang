@@ -158,8 +158,8 @@ namespace cial {
             // 构造函数块保证以 Ret 结尾，run 执行完自行释放帧
             vmState.run();
 
-            if(cnt > 0)
-                vmState.pop(cnt);
+            // The constructor frame owns the padded argument slots; its
+            // destructor already restored the caller's register-pool top.
             assert(constructor.meta->chunk->getInstVec().back()->opcode() == inter::TacOpCode::Ret);
         }
     } // namespace
@@ -204,8 +204,7 @@ namespace cial {
 
                         vmState.run();
 
-                        if(cnt > 0)
-                            vmState.pop(cnt);
+                        // The constructor frame already consumed its arguments.
                         assert(constructor.meta->chunk->getInstVec().back()->opcode() == inter::TacOpCode::Ret);
                         const Value extVal = vmState.global(extName);
                         assert(extVal.isObject());
