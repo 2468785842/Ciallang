@@ -606,6 +606,68 @@ var leaf = new global.Outer.Inner.Leaf();
     REQUIRE(absent->asString().unwrap()->toStdStr() == "undefined");
 }
 
+TEST_CASE("SDK assigns a global through a guarded construction in a class method", "[sdk]") {
+    // Initialize.tjs runs 'global.kag = new KAGWindow() if ...' at top level,
+    // where KAGWindow is a script class extending a native class.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Base { function Base() {} }"
+                                  "class KAGWin extends Base { var created = 1; function KAGWin() { super.Base(); } }"
+                                  "global.kag = new KAGWin() if typeof global.kag == \"undefined\";",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto typeName = engine.execute("typeof global.kag", check, "host://guarded-class-new", true);
+    REQUIRE_FALSE(check.isFailed());
+    UNSCOPED_INFO("typeof global.kag = " << typeName->asString().unwrap()->toStdStr());
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "Object");
+    Common::Result member;
+    auto created = engine.execute("global.kag.created", member, "host://guarded-class-member", true);
+    REQUIRE_FALSE(member.isFailed());
+    REQUIRE(created->asInteger().unwrap() == 1);
+}
+
+TEST_CASE("SDK reads an out-of-range array index as void", "[sdk]") {
+    // TJS2 ARRAY_GET_VAL returns void past the end (tjsArray.cpp:1383-1390);
+    // KAG probes arrays this way instead of comparing counts.
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("var a = [1, 2];", result);
+    REQUIRE_FALSE(result.isFailed());
+    // 成员探测（typeof 成员访问）对越界下标报 "undefined"，与缺失成员一致。
+    Common::Result check;
+    auto typeName = engine.execute("typeof a[5]", check, "host://array-oob", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(typeName->asString().unwrap()->toStdStr() == "undefined");
+    // 越界下标读到 void，不抛异常（此前会中断脚本）。
+    Common::Result read;
+    auto value = engine.execute("a[5]", read, "host://array-oob-value", true);
+    REQUIRE_FALSE(read.isFailed());
+    REQUIRE(value->isVoid());
+}
+
+TEST_CASE("SDK runs a guarded construction with trailing if", "[sdk]") {
+    // Initialize.tjs: global.kag = new KAGWindow() if typeof global.kag == "undefined";
+    Engine engine;
+    Common::Result result;
+    auto ignored = engine.execute("class Thing { function Thing() { value = 3; } var value; }"
+                                  "global.kag = new Thing() if typeof global.kag == \"undefined\";",
+                                  result);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
+    REQUIRE_FALSE(result.isFailed());
+    Common::Result check;
+    auto value = engine.execute("typeof global.kag", check, "host://guarded-new", true);
+    REQUIRE_FALSE(check.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "Object");
+    Common::Result member;
+    auto inner = engine.execute("global.kag.value", member, "host://guarded-new-value", true);
+    REQUIRE_FALSE(member.isFailed());
+    REQUIRE(inner->asInteger().unwrap() == 3);
+}
+
 TEST_CASE("SDK instantiates a nested class by its bare name", "[sdk]") {
     Engine engine;
     Common::Result result;
@@ -965,4 +1027,59 @@ TEST_CASE("SDK default constructor arguments preserve caller registers", "[sdk]"
     for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "sentinel:derived");
+}
+
+TEST_CASE("SDK resolves lexical super and inherited methods through three classes", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Root {
+            var n = 0;
+            function Root() { n = 3; }
+            function set(v) { n = v; }
+            function read() { return n; }
+        }
+        class Middle extends Root {
+            function Middle() { super.Root(); }
+            function read() { return super.read() + 1; }
+        }
+        class Leaf extends Middle {
+            function Leaf() { super.Middle(); set(5); }
+            function total() { return read() + 1; }
+        }
+        var leaf = new Leaf();
+        var bound = Leaf.read incontextof leaf;
+        return [leaf.n, leaf.total(), bound(), typeof Leaf.read].join(",");
+    })())", result, "host://three-level-super", true);
+    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "5,7,6,Object");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+TEST_CASE("SDK nested storage constructor exceptions preserve caller control flow", "[sdk]") {
+    struct Reader : TextStorageReader {
+        TextStorage read(std::string_view, std::string_view, std::string_view) override {
+            return {"virtual://constructors", R"(
+                class Bad { function Bad() { order.add("bad"); throw "fault"; } }
+                class Outer { function Outer() { order.add("outer"); new Bad(); order.add("unreachable-inner"); } }
+                new Outer();
+                order.add("unreachable-storage");
+            )"};
+        }
+    };
+    Engine engine;
+    engine.setStorageReader(std::make_shared<Reader>());
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        global.order = [];
+        try { Scripts.execStorage("constructors"); order.add("unreachable-caller"); }
+        catch(e) { order.add("caught:" + e); }
+        order.add("done");
+        return order.join(",");
+    })())", result, "host://constructor-boundaries", true);
+    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "outer,bad,caught:fault,done");
+    REQUIRE(engine.context().stackTop() == 0);
 }

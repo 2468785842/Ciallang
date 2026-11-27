@@ -23,6 +23,8 @@
 
 namespace cial {
 
+    FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name);
+
     class ClassObject : public Object {
     public:
         ClassMeta *meta;

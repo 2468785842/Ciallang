@@ -24,7 +24,10 @@
 
 namespace cial {
 
-    void FuncMeta::markChildren() noexcept { chunk->marked(); }
+    void FuncMeta::markChildren() noexcept {
+        chunk->marked();
+        if(ownerClass) ownerClass->marked();
+    }
 
     Value Constant::createValue(Runtime *rt) const noexcept {
         switch(type()) {

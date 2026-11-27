@@ -365,7 +365,16 @@ namespace cial::vm {
             }
 
             if(tid == TypeId::Class) {
-                auto tmp = obj->getProp(atom);
+                Value tmp;
+                auto *klass = static_cast<ClassObject *>(obj);
+                if(!klass->hasProp(atom)) {
+                    if(auto *method = findClassMethod(vmState, klass->meta, atom))
+                        tmp = Value{ vmState.rt.create<Function>(method).get() };
+                    else
+                        tmp = obj->getProp(atom);
+                } else {
+                    tmp = obj->getProp(atom);
+                }
                 propObjectGet(vmState, tmp, tmp, resumePc);
                 // 构造器名访问返回 ClassObject 本身（super.<Ctor>() 路径），非 Function。
                 // 仅当调用点有对象接收者时才绑定 this：类对象的静态成员/构造器也能在
@@ -711,18 +720,27 @@ namespace cial::vm {
     DISPATCH_OP_METHOD(Super) {
         const u16 r1 = read<u16>(ip, pc);
         auto *dataObj = dynamic_cast<DataObject *>(cur->thisObj.asObject().unwrap());
-        // 方法内：_lastSuperClass = 构造链中最后初始化的基类（"后继承优先"语义）
-        if(dataObj->getSuperClass()) {
-            regs[r1] = Value{ dataObj->getSuperClass() };
-            return DispatchRet::Continue;
-        }
-        // 构造器内 super.<baseCtor>()：setSuperClass 尚未发生（基类构造完成时才记录），
-        // _lastSuperClass 为 null——按类定义的 extends 解析到最左（首个）基类
-        const auto &exts = dataObj->klass()->meta->extends;
-        for(const Atom extName : exts) {
-            if(globalHas(extName)) {
-                regs[r1] = global(extName);
+        const auto *owner = cur->funcMeta ? cur->funcMeta->ownerClass : nullptr;
+        if(owner) {
+            // super is lexical: a base method invoked on a derived instance
+            // still refers to the base of its declaring class.
+            if(owner->constructor == cur->funcMeta) {
+                for(const Atom parent : owner->extends) {
+                    if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
+                }
+            } else {
+                for(const Atom parent : owner->extends | std::views::reverse) {
+                    if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
+                }
+            }
+        } else {
+            // Bytecode/legacy metadata may not carry a declaring class.
+            if(dataObj->getSuperClass()) {
+                regs[r1] = Value{ dataObj->getSuperClass() };
                 return DispatchRet::Continue;
+            }
+            for(const Atom parent : dataObj->klass()->meta->extends) {
+                if(globalHas(parent)) { regs[r1] = global(parent); return DispatchRet::Continue; }
             }
         }
         throw std::runtime_error("super used in class without base class");
@@ -1972,8 +1990,12 @@ namespace cial::vm {
         } else {
             const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
             const auto member = context.findNativeMember(ValueToNativeTypeKey::getId(object), atom);
-            if(object.isObject() && !member.method && !member.getter && !member.accessor.getter &&
-               !object.requireObject()->hasProp(atom)) {
+            bool exists = !object.isObject() || object.requireObject()->hasProp(atom);
+            if(!exists && object.requireObject()->typeId() == TypeId::Class) {
+                auto *klass = static_cast<ClassObject *>(object.requireObject());
+                exists = findClassMethod(*this, klass->meta, atom) != nullptr;
+            }
+            if(!exists && !member.method && !member.getter && !member.accessor.getter) {
                 regs[dstReg] = Value{ String{ "undefined" } };
                 return DispatchRet::Continue;
             }
@@ -1993,11 +2015,11 @@ namespace cial::vm {
             auto *arr = val.isObject() ? dynamic_cast<Array *>(val.asObject().unwrap()) : nullptr;
             if(!arr)
                 throw std::runtime_error("integer member access expects an array");
+            // TJS2 ARRAY_GET_VAL（tjsArray.cpp:1383-1390）：读越界得到 void，
+            // 不抛异常。KAG 用 `arr[i]` 做存在性探测，依赖该语义。
             const auto i = regs[r2].asInteger().unwrap();
             const size_t pos = arrayIndex(i, arr->elements.size());
-            if(pos == npos)
-                throw std::runtime_error("array index out of range");
-            regs[r3] = arr->elements[pos];
+            regs[r3] = pos == npos ? Value{} : arr->elements[pos];
             return DispatchRet::Continue;
         }
         const String &name = *regs[r2].asString().unwrap();
@@ -2176,10 +2198,9 @@ namespace cial::vm {
             auto *arr = val.isObject() ? dynamic_cast<Array *>(val.asObject().unwrap()) : nullptr;
             if(!arr)
                 throw std::runtime_error("integer member access expects an array");
+            // 同 TJS2 ARRAY_GET_VAL：越界读为 void。
             const size_t pos = arrayIndex(regs[r2].asInteger().unwrap(), arr->elements.size());
-            if(pos == npos)
-                throw std::runtime_error("array index out of range");
-            regs[r3] = arr->elements[pos];
+            regs[r3] = pos == npos ? Value{} : arr->elements[pos];
             return DispatchRet::Continue;
         }
         const String &name = *regs[r2].asString().unwrap();
@@ -2281,9 +2302,9 @@ namespace cial::vm {
             if(auto *arr = dynamic_cast<Array *>(obj.asObject().unwrap())) {
                 const auto i = idx.isVoid() ? 0 : idx.asInteger().unwrap();
                 const size_t pos = arrayIndex(i, arr->elements.size());
-                if(pos == npos)
-                    throw std::runtime_error("array index out of range");
-                regs[r3] = arr->elements[pos];
+                // TJS2 ARRAY_GET_VAL（tjsArray.cpp:1383-1390）：越界读为 void。
+                // KAG 用 `arr[i]` 探测尾部，依赖它而不是比较 count。
+                regs[r3] = pos == npos ? Value{} : arr->elements[pos];
                 return DispatchRet::Continue;
             }
             if(auto *dict = dynamic_cast<Dictionary *>(obj.asObject().unwrap())) {

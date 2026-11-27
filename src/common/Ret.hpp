@@ -142,7 +142,13 @@ namespace cial {
             return *_error;
         }
 
-        T unwrap() {
+        T unwrap(std::source_location loc = std::source_location::current()) {
+#ifdef CIAL_RET_DIAGNOSTICS
+            if(isFailed())
+                RetDebug::fail("unwrap", &*_error, loc);
+#else
+            (void)loc;
+#endif
             if(isFailed())
                 throw *_error;
             return std::move(*_value);

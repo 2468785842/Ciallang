@@ -1360,6 +1360,7 @@ namespace cial::inter {
                         error("generate chunk failed with class function declaration", node->location);
                         return;
                     }
+                    funcMeta->ownerClass = classMeta;
                     classMeta->setMember(MemberShapeMeta{ .name = funName, .isMethod = true },
                                          ClassFieldMeta{ funcMeta });
                     break;
@@ -1376,6 +1377,8 @@ namespace cial::inter {
                         getFuncMeta =
                             generateFuncMeta(propertyDeclNode->getter->parameters, propertyDeclNode->getter->body);
 
+                    if(setFuncMeta) setFuncMeta->ownerClass = classMeta;
+                    if(getFuncMeta) getFuncMeta->ownerClass = classMeta;
                     auto *propMeta = _rt.createCompilationObject<PropMeta>(setFuncMeta, getFuncMeta);
 
                     const auto varName = getAtomFromToken(propertyDeclNode->token);
@@ -1416,6 +1419,7 @@ namespace cial::inter {
 
             auto *chunk = _rt.createCompilationObject<vm::Chunk>(std::move(*funChunk));
             auto *initFuncMeta = _rt.createCompilationObject<FuncMeta>(0, chunk, std::move(gen._localVars));
+            initFuncMeta->ownerClass = classMeta;
             classMeta->initDefaultVal = initFuncMeta;
         }
 
@@ -1494,6 +1498,7 @@ namespace cial::inter {
                 auto *initFuncMeta = _rt.createCompilationObject<FuncMeta>(static_cast<u32>(paramCount), chunk,
                                                                            std::move(gen._localVars));
                 initFuncMeta->name = identifier;
+                initFuncMeta->ownerClass = classMeta;
                 classMeta->setConstructor(initFuncMeta);
             }
         }
@@ -1508,6 +1513,7 @@ namespace cial::inter {
             auto funChunk = _rt.createCompilationObject<vm::Chunk>(*genFinalize.parseAst(nullptr, ignoreReg));
             auto *finalize = _rt.createCompilationObject<FuncMeta>(0, funChunk, Vec<LocalVariable>{});
             finalize->syntheticFinalizer = true;
+            finalize->ownerClass = classMeta;
             classMeta->setMember(MemberShapeMeta{ .name = finalizeAtom, .isMethod = true }, ClassFieldMeta{ finalize });
         }
         endScope();

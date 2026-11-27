@@ -43,8 +43,11 @@ namespace cial {
         friend std::ostream &operator<<(std::ostream &os, const ConstIdx &reg) { return os << '*' << reg._index; }
     };
 
+    struct ClassMeta;
+
     struct FuncMeta : MarkSweepHeader {
         Atom name = ATOM_INVALID;
+        ClassMeta *ownerClass{}; // lexical class of methods/constructors, independent of receiver
         u32 arity;
         // collapse 参数声明（TJS `function f(a, b*)`）：Function::call 据此把
         // 全部实际实参按调用序备份到窗口尾区（CollapseArgs/CallExpand 的

@@ -44,8 +44,45 @@ namespace cial {
         vm.callValue(Value{ fn.get() }, 0, nullptr);
     }
 
+    FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name) {
+        std::unordered_set<const ClassMeta *> visited;
+        auto find = [&](const ClassMeta *current, auto &self) -> FuncMeta * {
+            if(!current || !visited.insert(current).second) return nullptr;
+            const auto index = current->hasMember(name);
+            if(index >= 0) {
+                const auto shape = current->getMemberShape(index);
+                return shape.isMethod && !shape.isStatic ? current->getMember(index).funcMeta : nullptr;
+            }
+            for(const Atom parent : current->extends | std::views::reverse) {
+                if(!state.globalHas(parent)) continue;
+                const Value base = state.global(parent);
+                if(base.isObject() && !base.isNull()) {
+                    if(auto *klass = dynamic_cast<ClassObject *>(base.requireObject())) {
+                        if(auto *method = self(klass->meta, self)) return method;
+                    }
+                }
+            }
+            return nullptr;
+        };
+        return find(meta, find);
+    }
+
     ClassObject::ClassObject(ClassMeta *classMeta, Runtime *rt) : meta(classMeta), _rt(rt) {}
     namespace {
+        void invokeClassScript(FuncMeta *meta, DataObject *instance, vm::VMState &state,
+                               size_t count = 0) {
+            if(!meta) return;
+            Vec<Value> args;
+            if(count) {
+                const auto *source = state.curFrame()->getArgs(count);
+                args.assign(source, source + count);
+            }
+            auto function = state.rt.create<Function>(meta);
+            function->thisObj = instance;
+            VM vm{ &state };
+            vm.callValue(Value{ function.get() }, count, args.data());
+        }
+
         // 成员字段初始化（newClass 前半段，对构造器无依赖）：基类递归 + 当前类
         // 覆盖 + initDefaultVal 默认值脚本；未声明自定义构造函数时只执行字段初始化。
         void initClassFields(DataObject *dataObject, const ClassObject *clazz, vm::VMState &vmState) {
@@ -86,13 +123,7 @@ namespace cial {
                 // 初始化当前类的默认属性
                 assert(currentClass->meta->arity == 0);
                 if(currentClass->meta->initDefaultVal) {
-                    Function init{ currentClass->meta->initDefaultVal };
-                    init.thisObj = dataObject;
-                    vmState.allocCallFrame(init.meta);
-                    auto *currentCallFrame = vmState.curFrame();
-                    currentCallFrame->setThisObj(Value{ init.thisObj });
-                    // Native bases may have no script field initializer.
-                    vmState.run();
+                    invokeClassScript(currentClass->meta->initDefaultVal, dataObject, vmState);
                 }
 
                 // 标记为已处理
@@ -127,13 +158,7 @@ namespace cial {
                 }
 
                 assert(clazz->meta->arity == 0);
-                Function init{ clazz->meta->initDefaultVal };
-                init.thisObj = dataObject;
-                vmState.allocCallFrame(init.meta);
-                auto *currentCallFrame = vmState.curFrame();
-                currentCallFrame->setThisObj(Value{ init.thisObj });
-                // run 执行到帧结束时自行释放该帧
-                vmState.run();
+                invokeClassScript(clazz->meta->initDefaultVal, dataObject, vmState);
             }
         }
 
@@ -141,26 +166,7 @@ namespace cial {
                       const size_t argCount) {
             initClassFields(dataObject, clazz, vmState);
 
-            Function constructor{ clazz->meta->constructor };
-            constructor.thisObj = dataObject;
-
-            // 注意用构造器 FuncMeta 的 arity（ClassMeta::arity 恒 0，是字段初始化器的）：
-            // 用错会导致无实参时不补 void，参数寄存器读到上一帧的陈旧值
-            const auto cnt = constructor.meta->arity > argCount ? constructor.meta->arity - argCount : 0;
-            if(cnt > 0)
-                vmState.pushVoid(cnt);
-
-            vmState.allocCallFrame(constructor.meta, ret);
-            auto *currentCallFrame = vmState.curFrame();
-            currentCallFrame->actualArgc = static_cast<u32>(argCount);
-            currentCallFrame->setThisObj(Value{ constructor.thisObj });
-
-            // 构造函数块保证以 Ret 结尾，run 执行完自行释放帧
-            vmState.run();
-
-            // The constructor frame owns the padded argument slots; its
-            // destructor already restored the caller's register-pool top.
-            assert(constructor.meta->chunk->getInstVec().back()->opcode() == inter::TacOpCode::Ret);
+            invokeClassScript(clazz->meta->constructor, dataObject, vmState, argCount);
         }
     } // namespace
 
@@ -179,6 +185,7 @@ namespace cial {
             // 兼容依赖此形态的脚本；super 解析走 extends 兜底（Super dispatch 已有）
             const auto dataObject = vmState.rt.create<DataObject>(&vmState, this);
             initClassFields(dataObject.get(), this, vmState);
+            vmState.pop(argCount);
             vmState.regRef(ret) = Value{ dataObject.get() };
             return;
         }
@@ -186,30 +193,17 @@ namespace cial {
         // call super class constructor function?
         if(CallFrame *curFrame = vmState.curFrame(); curFrame->thisObj.isObject()) {
             if(auto *dataObject = dynamic_cast<DataObject *>(curFrame->thisObj.asObject().value())) {
-                for(const auto &extName : dataObject->klass()->meta->extends) {
+                const auto *owner = curFrame->funcMeta && curFrame->funcMeta->ownerClass
+                    ? curFrame->funcMeta->ownerClass : dataObject->klass()->meta;
+                for(const auto &extName : owner->extends) {
 
                     if(extName == meta->constructor->name) {
-                        Function constructor{ meta->constructor };
-                        constructor.thisObj = dataObject;
-
-                        // 同 newClass：补 void 的数量以构造器 FuncMeta 的 arity 为准
-                        const auto cnt = constructor.meta->arity > argCount ? constructor.meta->arity - argCount : 0;
-                        if(cnt > 0)
-                            vmState.pushVoid(cnt);
-
-                        vmState.allocCallFrame(constructor.meta, ret);
-                        auto *currentCallFrame = vmState.curFrame();
-                        currentCallFrame->actualArgc = static_cast<u32>(argCount);
-                        currentCallFrame->setThisObj(Value{ constructor.thisObj });
-
-                        vmState.run();
-
-                        // The constructor frame already consumed its arguments.
-                        assert(constructor.meta->chunk->getInstVec().back()->opcode() == inter::TacOpCode::Ret);
+                        invokeClassScript(meta->constructor, dataObject, vmState, argCount);
                         const Value extVal = vmState.global(extName);
                         assert(extVal.isObject());
                         auto *clazzObject = dynamic_cast<ClassObject *>(extVal.asObject().unwrap());
                         dataObject->setSuperClass(extName, clazzObject);
+                        vmState.pop(argCount);
                         vmState.regRef(ret) = Value{ dataObject };
                         return;
                     }
@@ -226,6 +220,7 @@ namespace cial {
             }
         }
 
+        vmState.pop(argCount);
         vmState.regRef(ret) = Value{ dataObject.get() };
     }
 
@@ -296,31 +291,10 @@ namespace cial {
         if(const auto it = _props.find(a); it != _props.end())
             return it->second;
 
-        if(const i64 i = _class->meta->hasMember(a); i > -1) {
-            auto shape = _class->meta->getMemberShape(i);
-            if(!shape.isStatic && shape.isMethod) {
-                const auto fun = _vmState->context.rt().create<Function>(_class->meta->getMember(i).funcMeta);
-                fun->thisObj = this;
-                return Value{ fun.get() };
-            }
-        }
-
-        if(!_superClass.empty() && !_class->meta->extends.empty()) {
-            for(const auto &ext : _class->meta->extends | std::views::reverse) {
-                if(_vmState->globalHas(ext)) {
-                    auto *clazz = dynamic_cast<ClassObject *>(_vmState->global(ext).asObject().unwrap());
-
-                    if(const i64 i = clazz->meta->hasMember(a); i > -1) {
-                        auto shape = clazz->meta->getMemberShape(i);
-                        if(!shape.isStatic && shape.isMethod) {
-                            const auto fun =
-                                _vmState->context.rt().create<Function>(clazz->meta->getMember(i).funcMeta);
-                            fun->thisObj = this;
-                            return Value{ fun.get() };
-                        }
-                    }
-                }
-            }
+        if(auto *meta = findClassMethod(*_vmState, _class->meta, a)) {
+            const auto fun = _vmState->context.rt().create<Function>(meta);
+            fun->thisObj = this;
+            return Value{ fun.get() };
         }
 
         if(_nativeBase && _nativeBase->hasProp(a))
@@ -334,27 +308,7 @@ namespace cial {
         if(_props.contains(a))
             return true;
 
-        if(const i64 i = _class->meta->hasMember(a); i > -1) {
-            auto shape = _class->meta->getMemberShape(i);
-            if(!shape.isStatic && shape.isMethod) {
-                return true;
-            }
-        }
-
-        if(!_superClass.empty() && !_class->meta->extends.empty()) {
-            for(const auto &ext : _class->meta->extends | std::views::reverse) {
-                if(_vmState->globalHas(ext)) {
-                    auto *clazz = dynamic_cast<ClassObject *>(_vmState->global(ext).asObject().unwrap());
-
-                    if(const i64 i = clazz->meta->hasMember(a); i > -1) {
-                        auto shape = clazz->meta->getMemberShape(i);
-                        if(!shape.isStatic && shape.isMethod) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
+        if(findClassMethod(*_vmState, _class->meta, a)) return true;
 
         if(_nativeBase && _nativeBase->hasProp(a))
             return true;
