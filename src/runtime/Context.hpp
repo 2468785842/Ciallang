@@ -14,7 +14,9 @@
 #pragma once
 
 #include <algorithm>
+#include <memory>
 #include <ranges>
+#include "cial/Storage.hpp"
 
 #include "parser/PreProcessor.hpp"
 #include "runtime/Runtime.hpp"
@@ -192,7 +194,15 @@ namespace cial {
 
         [[nodiscard]] PreProcessor &pp() const;
 
+        void setSerializationStorage(std::shared_ptr<SerializationStorage> storage) {
+            _serializationStorage = std::move(storage);
+        }
+        [[nodiscard]] const std::shared_ptr<SerializationStorage> &serializationStorage() const noexcept {
+            return _serializationStorage;
+        }
+
     private:
+        std::shared_ptr<SerializationStorage> _serializationStorage;
         struct Impl;
         Impl *_impl{};
 

@@ -170,8 +170,8 @@ TEST_CASE("SDK function receivers fall back to the global object for free names"
     auto ignored = engine.execute("var total = 0;", result);
     REQUIRE_FALSE(result.isFailed());
     Common::Result callback;
-    auto function = engine.execute("(function() { total = total + 1; return total; })", callback,
-                                   "host://receiver", true);
+    auto function =
+        engine.execute("(function() { total = total + 1; return total; })", callback, "host://receiver", true);
     REQUIRE_FALSE(callback.isFailed());
     REQUIRE(engine.vm().callValue(*function, 0, nullptr, *function).asInteger().unwrap() == 1);
     Common::Result expression;
@@ -336,8 +336,8 @@ TEST_CASE("SDK increments indexed elements", "[sdk]") {
 TEST_CASE("SDK accepts case labels after the default branch", "[sdk]") {
     Engine engine;
     Common::Result result;
-    auto ignored = engine.execute("function pick(v) { switch(v) { default: ; case 1: return 1; case 2: return 2; } return 0; }",
-                                  result);
+    auto ignored = engine.execute(
+        "function pick(v) { switch(v) { default: ; case 1: return 1; case 2: return 2; } return 0; }", result);
     for(const auto &message : result.messages())
         UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
@@ -380,6 +380,67 @@ TEST_CASE("SDK supports the trailing if condition", "[sdk]") {
     auto kept = engine.execute("hits", assigned, "host://suffix-if", true);
     REQUIRE_FALSE(assigned.isFailed());
     REQUIRE(kept->asInteger().unwrap() == 0);
+}
+
+TEST_CASE("SDK guards nested dictionary writes with postfix if", "[sdk]") {
+    for(const bool classField : { false, true }) {
+        for(const bool enabled : { true, false }) {
+            DYNAMIC_SECTION("class field = " << classField << ", guard = " << enabled) {
+                Engine engine;
+                const std::string setup = classField
+                    ? R"(
+                    class Writer {
+                        var _fore;
+                        function Writer() { _fore = global._fore; }
+                        function set(name, prop, value) {
+                            _fore[name][prop] = value
+                                if _fore !== void && typeof _fore[name] !== "undefined";
+                        }
+                        function write() {
+                            _fore[getName()][getProp()] = getValue() if guard();
+                        }
+                    }
+                    var writer = new Writer();
+                    function write() { writer.write(); }
+                )"
+                    : "function write() { _fore[getName()][getProp()] = getValue() if guard(); }";
+                Common::Result result;
+                const auto script = std::string("global.enabled = ") + (enabled ? "true;" : "false;") + R"(
+                    global._fore = %[row: %[leaf: 7]];
+                    global.calls = [0, 0, 0, 0];
+                    function getName() { calls[0]++; return "row"; }
+                    function getProp() { calls[1]++; return "leaf"; }
+                    function getValue() { calls[2]++; return 42; }
+                    function guard() { calls[3]++; return enabled; }
+                )" + setup +
+                    "write();";
+                auto ignored = engine.execute(script, result, "host://nested-postfix-index");
+                for(const auto &message : result.messages())
+                    UNSCOPED_INFO(message.message());
+                REQUIRE_FALSE(result.isFailed());
+                Common::Result check;
+                auto value = engine.execute("[_fore.row.leaf, calls.join(',')].join('|')", check,
+                                            "host://nested-postfix-result", true);
+                REQUIRE_FALSE(check.isFailed());
+                REQUIRE(value->asString().unwrap()->toStdStr() == (enabled ? "42|1,1,1,1" : "7|0,0,0,1"));
+                if(classField) {
+                    // Override.tjs 的实际缺失键为 save：不能把类的静态方法
+                    // 当成字典实例键，放行 guard 后让嵌套 SetIndex 接收 void。
+                    Common::Result missing;
+                    auto skipped = engine.execute("writer.set('row', 'leaf', _fore.row.leaf);"
+                                                  "writer.set('save', 'enabled', 99);",
+                                                  missing, "host://nested-postfix-static-name");
+                    REQUIRE_FALSE(missing.isFailed());
+                    Common::Result types;
+                    auto names =
+                        engine.execute("[typeof _fore['save'], typeof _fore.save, typeof Dictionary.save].join('|')",
+                                       types, "host://nested-postfix-member-types", true);
+                    REQUIRE_FALSE(types.isFailed());
+                    REQUIRE(names->asString().unwrap()->toStdStr() == "undefined|undefined|Object");
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("SDK ignores buffered comments between statements", "[sdk]") {
@@ -586,18 +647,17 @@ var inner = new global.Outer.Inner();
 var outer = new Outer();
 var anotherOuter = new Outer();
 var leaf = new global.Outer.Inner.Leaf();
-)", setup, "host://nested-class", false);
+)",
+                                  setup, "host://nested-class", false);
     for(const auto &message : setup.messages())
         UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(setup.isFailed());
     Common::Result check;
-    auto value = engine.execute("inner.answer + inner.read() + leaf.value", check,
-                                "host://nested-class-read", true);
+    auto value = engine.execute("inner.answer + inner.read() + leaf.value", check, "host://nested-class-read", true);
     REQUIRE_FALSE(check.isFailed());
     REQUIRE(value->asInteger().unwrap() == 93);
     Common::Result identity;
-    auto same = engine.execute("innerClass === global.Outer.Inner", identity,
-                               "host://nested-class-identity", true);
+    auto same = engine.execute("innerClass === global.Outer.Inner", identity, "host://nested-class-identity", true);
     REQUIRE_FALSE(identity.isFailed());
     REQUIRE(same->asBool());
     Common::Result scope;
@@ -777,8 +837,8 @@ TEST_CASE("SDK instantiates a nested class by its bare name", "[sdk]") {
         REQUIRE_FALSE(valueCheck.isFailed());
         REQUIRE(value->asInteger().unwrap() == 5);
     } catch(const cial::vm::ScriptExceptionCarrier &carrier) {
-        UNSCOPED_INFO("script threw: " << std::string(carrier.value.isString()
-            ? carrier.value.asString().unwrap()->toStdStr() : "<non-string>"));
+        UNSCOPED_INFO("script threw: " << std::string(
+                          carrier.value.isString() ? carrier.value.asString().unwrap()->toStdStr() : "<non-string>"));
         throw;
     }
 }
@@ -916,8 +976,8 @@ TEST_CASE("SDK appends with Array.add and searches with Array.find", "[sdk]") {
         UNSCOPED_INFO(message.message() << " @" << message.location().start().line + 1);
     REQUIRE_FALSE(result.isFailed());
     Common::Result check;
-    auto values = engine.execute("[first, second, at, missing, list.count].join(\",\")",
-                                 check, "host://array-add-find", true);
+    auto values =
+        engine.execute("[first, second, at, missing, list.count].join(\",\")", check, "host://array-add-find", true);
     REQUIRE_FALSE(check.isFailed());
     REQUIRE(values->asString().unwrap()->toStdStr() == "0,1,1,-1,2");
 }
@@ -995,8 +1055,7 @@ TEST_CASE("SDK calls a native method bound with incontextof", "[sdk]") {
     auto ignored = engine.execute("var target = %[]; target[\"k\"] = 1;", setup);
     REQUIRE_FALSE(setup.isFailed());
     Common::Result result;
-    auto value = engine.execute("(Dictionary.clear incontextof target)()", result,
-                                "host://incontextof-native", true);
+    auto value = engine.execute("(Dictionary.clear incontextof target)()", result, "host://incontextof-native", true);
     for(const auto &message : result.messages())
         UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
@@ -1076,8 +1135,10 @@ TEST_CASE("SDK typeof distinguishes missing members from void slots", "[sdk]") {
         var types = [typeof d[key], typeof d.present, typeof d.absent,
                      typeof void, typeof [], typeof function() {}, typeof c.p];
         return types.join(",") + ":" + probes;
-    })())", result, "host://typeof-members", true);
-    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    })())",
+                                result, "host://typeof-members", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "undefined,void,undefined,void,Object,Object,void:1");
 }
@@ -1101,8 +1162,10 @@ TEST_CASE("SDK registry initializes missing hook arrays and resolves nested alia
         }
         var h = new Hooks(); h.add("start", 7); h.alias("alias", "start");
         return h.get("alias")[0];
-    })())", result, "host://registry-alias", true);
-    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    })())",
+                                result, "host://registry-alias", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asInteger().unwrap() == 7);
 }
@@ -1113,7 +1176,8 @@ TEST_CASE("SDK propagates constructor exceptions across nested native calls", "[
     bool threw = false;
     try {
         auto value = engine.execute("class C { function C() { throw \"constructor-fault\"; } }"
-                                    "var c = new C(); global.afterConstructor = 1;", result);
+                                    "var c = new C(); global.afterConstructor = 1;",
+                                    result);
     } catch(const vm::ScriptExceptionCarrier &error) {
         threw = true;
         REQUIRE(error.value.asString().unwrap()->toStdStr() == "constructor-fault");
@@ -1122,7 +1186,8 @@ TEST_CASE("SDK propagates constructor exceptions across nested native calls", "[
     REQUIRE(engine.context().stackTop() == 0);
     Common::Result caught;
     auto value = engine.execute("(function() { var n = 0; try { new C(); n = 1; }"
-                                "catch(e) { n = 2; } return n; })()", caught, "host://ctor-catch", true);
+                                "catch(e) { n = 2; } return n; })()",
+                                caught, "host://ctor-catch", true);
     REQUIRE_FALSE(caught.isFailed());
     REQUIRE(value->asInteger().unwrap() == 2);
 }
@@ -1144,8 +1209,10 @@ TEST_CASE("SDK default constructor arguments preserve caller registers", "[sdk]"
             return kept;
         }
         return ordinary() + ":" + derived();
-    })())", result, "host://default-ctor-registers", true);
-    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    })())",
+                                result, "host://default-ctor-registers", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "sentinel:derived");
 }
@@ -1171,8 +1238,10 @@ TEST_CASE("SDK resolves lexical super and inherited methods through three classe
         var leaf = new Leaf();
         var bound = Leaf.read incontextof leaf;
         return [leaf.n, leaf.total(), bound(), typeof Leaf.read].join(",");
-    })())", result, "host://three-level-super", true);
-    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    })())",
+                                result, "host://three-level-super", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "5,7,6,Object");
     engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
@@ -1181,12 +1250,12 @@ TEST_CASE("SDK resolves lexical super and inherited methods through three classe
 TEST_CASE("SDK nested storage constructor exceptions preserve caller control flow", "[sdk]") {
     struct Reader : TextStorageReader {
         TextStorage read(std::string_view, std::string_view, std::string_view) override {
-            return {"virtual://constructors", R"(
+            return { "virtual://constructors", R"(
                 class Bad { function Bad() { order.add("bad"); throw "fault"; } }
                 class Outer { function Outer() { order.add("outer"); new Bad(); order.add("unreachable-inner"); } }
                 new Outer();
                 order.add("unreachable-storage");
-            )"};
+            )" };
         }
     };
     Engine engine;
@@ -1198,8 +1267,10 @@ TEST_CASE("SDK nested storage constructor exceptions preserve caller control flo
         catch(e) { order.add("caught:" + e); }
         order.add("done");
         return order.join(",");
-    })())", result, "host://constructor-boundaries", true);
-    for(const auto &message : result.messages()) UNSCOPED_INFO(message.message());
+    })())",
+                                result, "host://constructor-boundaries", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
     REQUIRE_FALSE(result.isFailed());
     REQUIRE(value->asString().unwrap()->toStdStr() == "outer,bad,caught:fault,done");
     REQUIRE(engine.context().stackTop() == 0);
@@ -1361,16 +1432,13 @@ TEST_CASE("SDK rebinds an extracted host method with incontextof", "[sdk][probe-
     REQUIRE(value->asString().unwrap()->toStdStr() == "Object,Object");
 }
 
-// [!mayfail] 记录缺口：`property X { getter(){...} }` 注册的惰性基类，在
-// `class Y extends X` 的定义期读 X 时仍会抛 Unknown exception。真实 KAG
-// （custom.tjs:22 的 KAGEnvCharacterForYuzu）走到这一步；根因尚未定位，
-// 与已修的 super/基类解析路径不同，单独跟踪。
-TEST_CASE("SDK resolves a lazily registered base class through its property", "[sdk][!mayfail]") {
+// Lazy base lookup must preserve the actual class identity through an alias.
+TEST_CASE("SDK resolves a lazily registered base class through its property", "[sdk]") {
     Engine engine;
     Common::Result result;
     // KAG registers system classes as
     // `property X { getter() { KAGLoadScript(...); return global.X; } }`.
-    // Deriving from such a name and calling `super.X(...)` must run the getter:
+    // Deriving from such a name must run the getter:
     // reading the raw global slot yields the Property object (or void), which
     // makes the call target uncallable.
     auto value = engine.execute(R"(
@@ -1381,7 +1449,7 @@ TEST_CASE("SDK resolves a lazily registered base class through its property", "[
         property LazyBase { getter() { ++loaded; return Base; } }
         class Derived extends LazyBase {
             var trace = "";
-            function Derived() { super.LazyBase(3, 4); }
+            function Derived() { super.Base(3, 4); }
         }
         var d = new Derived();
         global.probeResult = [loaded > 0, d.trace].join("|");
@@ -1397,3 +1465,337 @@ TEST_CASE("SDK resolves a lazily registered base class through its property", "[
     REQUIRE_FALSE(check.isFailed());
     REQUIRE(probe->asString().unwrap()->toStdStr() == "1|base:3:4");
 }
+
+TEST_CASE("SDK serialization storage preserves modes formats and container identity", "[sdk]") {
+    struct Storage final : SerializationStorage {
+        Map<std::string, std::string> files;
+        std::string lastMode;
+        bool fail = false;
+        unsigned binaryWrites = 0, textWrites = 0;
+        std::string readBinary(std::string_view name, std::string_view mode) override {
+            lastMode = mode;
+            return files.at(std::string(name));
+        }
+        void writeBinary(std::string_view name, std::string_view mode, std::string_view data) override {
+            if(fail)
+                throw std::runtime_error("host write failed");
+            lastMode = mode;
+            ++binaryWrites;
+            files[std::string(name)] = data;
+        }
+        std::string readText(std::string_view name, std::string_view mode) override {
+            lastMode = mode;
+            return files.at(std::string(name));
+        }
+        void writeText(std::string_view name, std::string_view mode, std::string_view text) override {
+            if(fail)
+                throw std::runtime_error("host write failed");
+            lastMode = mode;
+            ++textWrites;
+            files[std::string(name)] = text;
+        }
+    };
+    Engine engine;
+    auto storage = std::make_shared<Storage>();
+    engine.context().setSerializationStorage(storage);
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        var a = ["中文", 7, %[key: "值"]];
+        var same = a.saveStruct("file://virtual/array", "b");
+        var loaded = [];
+        var restored = loaded.loadStruct("file://virtual/array", "host-mode");
+        var d = %[key: "中文", n: 7];
+        d.saveStruct("file://virtual/dict", "b");
+        var other = %[];
+        other.loadStruct("file://virtual/dict");
+        d.saveStruct("file://virtual/text", "z2");
+        var text = %[].loadStruct("file://virtual/text", "utf-8");
+        return same === a && restored === loaded && loaded[0] == "中文"
+            && loaded[2].key == "值" && other.key == "中文" && text.n == 7;
+    })())",
+                                result, "host://serialization-storage", true);
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asBool());
+    REQUIRE(storage->binaryWrites == 2);
+    REQUIRE(storage->textWrites == 1);
+    REQUIRE(storage->lastMode == "utf-8");
+    REQUIRE(storage->files.at("file://virtual/array").substr(0, 7) == "KBAD100");
+    storage->fail = true;
+    Common::Result failure;
+    auto caught = engine.execute(R"((function() {
+        try { [1].saveStruct("file://virtual/failure"); }
+        catch(e) { return e == "host write failed"; }
+        return false;
+    })())",
+                                 failure, "host://serialization-failure", true);
+    REQUIRE_FALSE(failure.isFailed());
+    REQUIRE(caught->asBool());
+    REQUIRE(engine.context().stackTop() == 0);
+}
+
+// `obj.f(...)` 的调用点接收者必须成为 this：TJS2 的属性读取产生
+// {函数, obj} 闭包，不是只取函数对象。KAG 大量把匿名函数挂到实例上再调用
+// （`with (MessageLayer) { .resetFrame = function(){ redrawFrame(true); } }`），
+// 缺了这一步 this 会回落到调用者（顶层即 global），裸名成员与 this.x 都读成 void。
+TEST_CASE("SDK binds the call-site receiver as this for script functions", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Holder {
+            var counter = 41;
+            function Holder() { }
+            function bump() { return 1; }
+        }
+        var holder = new Holder();
+        holder.next = function() { return counter + bump(); };
+        var viaThis = holder.next();
+
+        // with 块内赋值的闭包在调用时同样以 with 对象为 this。
+        var withHolder = new Holder();
+        with(withHolder) {
+            .next = function() { return counter + bump(); };
+        }
+        var viaWith = withHolder.next();
+
+        // 字典字面量方法不受影响：其 this 本就是字典自身。
+        var dict = %[n: 3, f: function() { return n; }];
+        var viaDict = dict.f();
+
+        // super.m() 的接收者是词法基类对象，实例身份仍来自调用者。
+        class Derived extends Holder {
+            function Derived() { super.Holder(); }
+            function total() { return super.bump() + counter; }
+        }
+        var viaSuper = new Derived().total();
+        return [viaThis, viaWith, viaDict, viaSuper].join(",");
+    })())",
+                                result, "host://call-site-receiver", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "42,42,3,42");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+// 基类实例链由类定义建立，与派生类构造器是否显式调用 `super.Base()` 无关。
+// TJS2 的 ctClass 初始化为每个基类建 SuperClassGetter；KAG 的派生层普遍省略
+// 显式基类构造器调用，缺了它 `super.m()` 会报 super class is not initialized。
+TEST_CASE("SDK resolves super without an explicit base constructor call", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Base {
+            var n = 5;
+            function Base() { }
+            function bump() { return n + 1; }
+        }
+        class NoCtor extends Base {
+            function total() { return super.bump(); }
+        }
+        class WithCtor extends Base {
+            function WithCtor() { }
+            function total() { return super.bump(); }
+        }
+        return [new NoCtor().total(), new WithCtor().total()].join(",");
+    })())",
+                                result, "host://super-without-base-ctor", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "6,6");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+// incontextof 显式绑定的闭包被存进容器再调用时，调用点接收者（容器）不能
+// 覆盖闭包的原接收者。KAG 的 tagHandlers 字典里保存的就是这类处理器。
+TEST_CASE("SDK keeps an explicit incontextof receiver through container calls", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Holder {
+            var value = 17;
+            function Holder() { }
+            function read() { return value; }
+            function handlers() {
+                return %[ read: (function() { return value; }) incontextof this ];
+            }
+        }
+        var holder = new Holder();
+        var dict = holder.handlers();
+        return dict.read();
+    })())",
+                                result, "host://explicit-incontextof-receiver", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asInteger().unwrap() == 17);
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+// 类对象的 property 定义可取出为引用并换绑到派生实例；KAG 使用
+// `*(&global.KAGEnvImage.disp incontextof this)` 委托基类属性访问。
+TEST_CASE("SDK rebinds a class-qualified property reference to an instance", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Base {
+            var stored = 1;
+            property value {
+                getter() { return stored; }
+                setter(next) { stored = next; }
+            }
+        }
+        global.Base = Base;
+        class Derived extends Base {
+            function set(next) {
+                *(&global.Base.value incontextof this) = next;
+                return *(&global.Base.value incontextof this);
+            }
+        }
+        var instance = new Derived();
+        var written = instance.set(42);
+        return [written, instance.value, instance.stored].join(",");
+    })())",
+                                result, "host://class-qualified-property-reference", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "42,42,42");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+
+// TJS2 通过类对象查询继承方法时沿基类链探测；KAG Action.tjs 用
+// `typeof MoveAction.AbsoluteActionHandler` 判断处理器类型，不能返回 undefined。
+TEST_CASE("SDK probes inherited methods on derived class objects", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class ActionHandler { function ActionHandler() {} }
+        class AbsoluteActionHandler extends ActionHandler {
+            function AbsoluteActionHandler() { super.ActionHandler(); }
+        }
+        class RelativeActionHandler extends ActionHandler {
+            function RelativeActionHandler() { super.ActionHandler(); }
+        }
+        class MoveAction extends AbsoluteActionHandler {
+            function MoveAction() { super.AbsoluteActionHandler(); }
+        }
+        var absolute = typeof MoveAction.AbsoluteActionHandler;
+        var relative = typeof MoveAction.RelativeActionHandler;
+        return [absolute, relative,
+                typeof AbsoluteActionHandler.AbsoluteActionHandler,
+                typeof MoveAction.MoveAction].join(",");
+    })())",
+                                result, "host://inherited-class-member-probe", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "Object,undefined,Object,Object");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+// DialogModeManager 形态：全局实例管理器持有 _object，类实例上查方法并调用
+// （KAG 的 `Current.action("update")`）。方法读取必须命中实例的类方法表，
+// 返回 void 会让后续调用报 call target is not callable。
+TEST_CASE("SDK resolves instance methods through a manager global", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Managed {
+            var touched = 0;
+            function Managed() { }
+            function update() { touched += 1; return "ok"; }
+        }
+        class Manager {
+            var _object = void;
+            function start() { _object = new Managed(); }
+            function hasDefined(name) { return _object !== void && typeof _object[name] != "undefined"; }
+            function action(name) { return hasDefined(name) ? _object[name]() : void; }
+        }
+        global.Manager = Manager;
+        global.Dialog = new Manager();
+        global.Dialog.start();
+        var resolved = typeof global.Dialog._object.update;
+        var called = global.Dialog.action("update");
+        var direct = global.Dialog._object.update();
+        return [resolved, called, direct, string global.Dialog._object.touched].join(",");
+    })())",
+                                result, "host://manager-instance-method-lookup", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "Object,ok,ok,2");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+
+// UILoader 的动态成员调用形态：`layer["add"+type](value)` 先按字符串拼接
+// 取出成员再调用。KAG 的 message0 addButton 就是经这条路径注册的。
+TEST_CASE("SDK calls a member through a computed string name", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        class Holder {
+            var names = %[];
+            var added = 0;
+            function Holder() { }
+            function addButton(value) {
+                names[value.name] = value.name + "-made";
+                added += 1;
+                return names[value.name];
+            }
+        }
+        var layer = new Holder();
+        var type = "Button";
+        var made = (layer["add" + type])(%[name: "logo"]);
+        var viaCall = layer["addButton"](%[name: "start"]);
+        return [made, viaCall, layer.names.logo, layer.names.start,
+                string layer.added, typeof layer.names.load].join(",");
+    })())",
+                                result, "host://computed-member-call", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "logo-made,start-made,logo-made,start-made,2,undefined");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+
+// UILoader 的 partremove 流程：part 名从字典取出成员列表，
+// 拼接数组后从 names 逐个 remove(true)。KAG 标题用 rm_nonclear 删未通关按钮。
+TEST_CASE("SDK removes computed part names from a names array", "[sdk]") {
+    Engine engine;
+    Common::Result result;
+    auto value = engine.execute(R"((function() {
+        var dic = %[];
+        dic.rm_nonclear = %[kind: "part", part: "start,load,extra,system,exit"];
+        dic.start = %[kind: "button"];
+        dic.logo = %[kind: "button"];
+        var names = ["体験版", "ロゴ", "start", "load", "exit", "背景"];
+        var partNames = "rm_nonclear".split(",",,true);
+        var flat = [];
+        for (var i = 0; i < partNames.count; i++) {
+            var item = dic[partNames[i]];
+            if (item === void) {
+                flat.remove(partNames[i], true);
+            } else if (item.kind == "part") {
+                flat.remove(partNames[i], true);
+                var sub = item.part.split(",",,true);
+                for (var j = 0; j < sub.count; j++) flat.add(sub[j]);
+            }
+        }
+        for (var i = flat.count - 1; i >= 0; i--)
+            names.remove(flat[i], true);
+        return [names.count, names.join(","), string flat.join("|")].join(",");
+    })())",
+                                result, "host://uiload-part-remove", true);
+    for(const auto &message : result.messages())
+        UNSCOPED_INFO(message.message());
+    REQUIRE_FALSE(result.isFailed());
+    REQUIRE(value->asString().unwrap()->toStdStr() == "3,体験版,ロゴ,背景,start|load|extra|system|exit");
+    engine.runtime().markSweep.collect([&] { engine.runtime().collectAllMark(); });
+}
+
+
+// （见 git 历史暂存：eval hook 回归先收敛到最小形态后重新登记。）

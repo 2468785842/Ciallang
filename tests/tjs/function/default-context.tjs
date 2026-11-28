@@ -1,0 +1,26 @@
+// 默认参数在当前调用的 this 上查找成员；方法与构造器不能退化为全局查找。
+Scripts.execStorage("../assert.tjs");
+function pick(v) { return -1000; }
+class Base {
+    var value = 40;
+    function Base(seed = value) { value = seed; }
+    function pick(v) { return value + v; }
+    function run(v, method = pick) { return method(v); }
+    function read(v = value) { return v; }
+}
+class Child extends Base {
+    function Child(seed = value + 1) { super.Base(seed); }
+}
+var first = new Child();
+assertTrue(first.value === 41);
+assertTrue(first.run(1) === 42);
+assertTrue(first.read() === 41);
+assertTrue(first.read(7) === 7);
+assertTrue(first.run(1, void) === 42);
+assertTrue(first.run(1, function(v) { return v + 9; }) === 10);
+var second = new Child(73);
+assertTrue(second.run(1) === 74);
+assertTrue(first.run(1) === 42);
+function globalDefault(v, method = pick) { return method(v); }
+assertTrue(globalDefault(1) === -1000);
+finishTests();

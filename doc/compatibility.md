@@ -65,12 +65,47 @@ Reader 与转译执行已接入；当前有 7 个带源码的入库 fixture。�
 | Octet | 字节流 + pack 系 | ◐ 类型+字面量+unpack ✅（2026-10-26，tjsOctPack 全类型；Octet 仅有的方法即 unpack）；偏差：原版 BinToHex 负 len 钳位 bug 使 unpack h\*/H\* 恒返回空串，本项目返回正确 hex（同 tjsOctPack.cpp HexToBin 大写仅收 A-E 的漏写按特性同步） |
 | Scripts | execStorage/evalStorage/compileStorage/exec/eval/dump/getTraceString 等宿主接口 | ◐ execStorage/evalStorage 支持语句/表达式、第三参 context、逻辑源码身份与嵌套异常隔离；宿主 `TextStorageReader` 接收存储名/mode/from，可接 XP3/TVP 文本流。默认文件回落支持 UTF-8/UTF-16 BOM，相对基目录解析；非空 mode 要求宿主读取器。compileStorage、其他成员及二进制流未实现，见 `src/stdlib/ScriptsLib.*`、`tests/scripts_test.cpp` |
 
+Dictionary 的 `typeof dict[key]` / `typeof dict.key` 按实例键槽判断存在性：
+缺失键（包括与静态方法同名的 `save`）返回 `undefined`，已有 void 槽返回 `void`；
+`typeof Dictionary.save` 仍返回 `Object`。实例直接调用标准库方法是当前保留的扩展，
+不用于判定字典键存在。实现见 `src/types/Dictionary.hpp`、`src/stdlib/DictLib.cpp` 与
+`src/vm/VMState.cpp` 的 `TypeOfMember`，回归见 `tests/sdk_test.cpp`。
+
+字符串一元 `+` 的数值规范化接受 `true` / `false`、数值前缀、前导小数点及符号后空白；
+空串和无效数值文本按 TJS2 返回整数 0，保留有效整数/实数类型。
+实现为 `src/types/TypeConverter.cpp::stringToNumber`，回归为
+`tests/tjs/expression/unary/03.tjs`；此处不代表其他隐式整数/实数转换已全部对齐。
+
+字符串条件判断也经数值解析后取整数真值，接受 KAG 裸属性的 `"true"` / `"false"`；
+`".5"` 转整数为零，不能直接按非空字符串或浮点非零判断。
+`tests/tjs/expression/conversion/string-condition.tjs` 同时覆盖 Dictionary.assign 后的
+标签条件分支；该脚本的 13 个断言已与 KrKr2 TJS2 桌面运行时对照。
+
+`Array.erase(index)` 只删除指定位置，支持末尾起算的负下标；越界或缺失下标抛错。
+`Array.clear()` 单独清空元素。`tests/tjs/native-function/containers/array-erase.tjs`
+覆盖转场/等待/同步命令队列的剩余元素、对象别名及错误边界，11 个断言已与宿主 TJS2 对照。
+
 ### 标准库边界处理（2026-10-31）
 
 - 字符串下标拒绝负数，与目标 krkr2 的 GetStringProperty 一致；`String.indexOf` 对负数起点返回 `-1`；`substring/substr` 的超大正长度裁剪到剩余串长，避免有符号加法溢出。参考实现 `tjsInterCodeExec.cpp` 的 `indexOf` 分支未检查负数起点，本项目显式拒绝此越界输入（`src/stdlib/StringLib.cpp`）。
 - `Math.RandomGenerator` 恢复只接受初始化状态 `{left=1,next=0}`，或 `1 <= next <= 624` 且 `left + next = 625` 的取数状态；拒绝整数窄化、非法游标及损坏的状态串，失败时保留原有序列。正常 `serialize()` 检查点及跨块序列不变（`src/stdlib/RandomLib.cpp`）。
 - 浮点 `unpack` 的 `d/f` 字段仅按实际读取字节推进一次游标；显式长度超过输入时按既有规则补零形成最后一个字段，后续字段不越界读取（`src/stdlib/SerializeLib.cpp`）。
 - 上述行为回归见 `tests/native_function_test.cpp` 的 `[stdlib][regression]` 用例。
+
+### 字符串转义与格式化（2026-11-28）
+
+- `String.escape()` 对齐 TJS2 `tTJSCString::EscapeC`：按 UTF-16 码元遍历，仅转义
+  控制字符、反斜线、单双引号，非 ASCII 字符原样保留。此前按 UTF-8 字节把日文转成
+  `\xHH` 序列，KAG 用 `storage.escape()` 拼接 SE 表达式再 `eval` 时会还原成拉丁码字，
+  导致日文 SE 找不到并中断按钮动作（`src/types/String.cpp`）。
+- `\xHH` 后的十六进制字符继续转义（`\x01abc` → `\x01\x61\x62\x63`），防止词法器把
+  `\x` 后最多 4 个十六进制字符并入同一转义。
+- `sprintf` 的 `%s` 对齐 TJS2 `AsString` 语义：整数/实数/void 也转换为字符串；此前只接受
+  String，KAG 的 `"%s:%s: %s".sprintf(filename, curLine, msg)` 在 curLine 为整数时抛
+  `Invalid type get as String`，使任何图像/音效告警都升级为致命错误并中断场景
+  （`src/types/String.cpp` `formatString`）。
+- 回归：`tests/tjs/native-function/string/escape.tjs`、`sprintf-conversion.tjs`（含 eval/后缀 `!`
+  往返）；宿主侧由 krkr2 KAG 标题/选项菜单实际点击复核。
 
 ### Scripts 双引擎对拍（2026-10-30）
 

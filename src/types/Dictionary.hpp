@@ -17,7 +17,9 @@ namespace cial {
     public:
         Map<Atom, Value> members{};
 
-        explicit Dictionary() = default;
+        // 标准库类对象暴露静态方法；普通字典的成员探测只查询键槽。
+        const bool isClassObject;
+        explicit Dictionary(const bool classObject = false) : isClassObject(classObject) {}
 
         static constexpr TypeId nativeTypeId = TypeId::Dictionary;
         [[nodiscard]] TypeId typeId() const noexcept override { return TypeId::Dictionary; }

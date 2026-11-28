@@ -27,6 +27,8 @@ namespace cial {
         class IRGenerator;
     }
     struct FuncMeta;
+    class Array;
+    class Value;
 
     class MarkSweepHeader;
 
@@ -115,6 +117,14 @@ namespace cial {
         // 用回调而不是在 Object 上加虚函数，是因为宿主桥接在独立库里编译，
         // 不应把宿主类型带进 VM 核心头。
         std::function<Object *(Object *callable, Object *newThis)> hostRebindHook{};
+
+        // Array.assign 的显式复制入口：宿主数组保持外部身份，仅在 assign
+        // 时复制元素到已被 VM 保活的目标。返回 false 表示源不是宿主数组。
+        std::function<bool(Object *source, Array *destination)> hostArrayAssignHook{};
+        // 宿主成员枚举用于显式容器 assign；回调值由目标容器立即保活，
+        // 对象元素仍保留宿主包装身份。false 表示不支持该外部对象。
+        using MemberVisitor = std::function<void(Atom, const Value &)>;
+        std::function<bool(Object *source, const MemberVisitor &visit)> hostEnumMembersHook{};
 
         explicit Runtime() = default;
         ~Runtime() { markSweep.destroyObjects(); } // handles 等成员仍存活时析构原生闭包

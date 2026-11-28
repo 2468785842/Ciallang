@@ -1,0 +1,25 @@
+// erase(index) 只删除指定元素，保留 Conductor 转场队列中的后续等待/同步命令。
+Scripts.execStorage("../../assert.tjs");
+var queue = [%[tagname:"trans"], %[tagname:"wt"], %[tagname:"syncmsg"]];
+var alias = queue;
+var wait = queue[1];
+var first = queue[0];
+var result = queue.erase(0);
+assertTrue(result === void);
+assertTrue(first.tagname === "trans");
+assertTrue(queue.count === 2);
+assertTrue(alias[0] === wait);
+assertTrue(queue[0].tagname === "wt");
+assertTrue(queue[1].tagname === "syncmsg");
+queue.erase(-1);
+assertTrue(queue.count === 1);
+assertTrue(queue[0] === wait);
+var errors = 0;
+try { queue.erase(1); } catch(e) { errors++; }
+try { queue.erase(-2); } catch(e) { errors++; }
+try { queue.erase(); } catch(e) { errors++; }
+assertTrue(errors === 3);
+assertTrue(queue.count === 1);
+queue.clear();
+assertTrue(alias.count === 0);
+finishTests();

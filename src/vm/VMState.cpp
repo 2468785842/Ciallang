@@ -123,6 +123,14 @@ namespace cial::vm {
             if(receiver->hasProp(atom)) {
                 return receiver->getProp(atom);
             }
+            // 实例槽未命中时继续查所属类对象：KAG 用
+            // `with (MessageLayer) { .redrawFrame = function(){...} }`
+            // 把覆写挂到类上，实例方法内的裸名调用（`redrawFrame(true)`）
+            // 必须能读到它。TJS2 的实例成员查找同样沿类链进行。
+            if(auto *data = _curFrame->thisData; data && data->klass()) {
+                if(auto *klass = data->klass(); klass->hasProp(atom))
+                    return klass->getProp(atom);
+            }
         }
 
         if(auto *callFrame = _curFrame->closure; callFrame) {
@@ -324,7 +332,8 @@ namespace cial::vm {
         if(src.isObject()) {
             if(const auto object = src.asObject().unwrap()) {
                 if(object->typeId() == TypeId::Property) {
-                    vmState.curFrame()->pc = resumePc;
+                    if(auto *frame = vmState.curFrame())
+                        frame->pc = resumePc;
                     dst = static_cast<const Property *>(object)->invokeGet(vmState);
                     return true;
                 }
@@ -424,6 +433,11 @@ namespace cial::vm {
                 if(!klass->hasProp(atom)) {
                     if(auto *method = findClassMethod(vmState, klass->meta, atom)) {
                         tmp = Value{ vmState.rt.create<Function>(method).get() };
+                        resolved = true;
+                    } else if(auto *base = findClassBase(vmState, klass->meta, atom)) {
+                        // TJS2 派生类对象允许按基类名取出祖先 Class 对象：
+                        // Action.tjs 使用 typeof Derived.BaseClass 判断 handler。
+                        tmp = Value{ base };
                         resolved = true;
                     }
                 } else {
@@ -1013,7 +1027,7 @@ namespace cial::vm {
 
     static void typeOfValue(const Value &src, Value &dst) {
         // 与 TJS 一致的类型名:Integer/Real/String/Object/void/Octet
-        
+
         switch(src.type()) {
             case ValueType::Integer:
                 dst = Value{ String{ "Integer" } };
@@ -1929,6 +1943,20 @@ namespace cial::vm {
                 // 压帧前取：调用者 this（调用点绑定）与函数的绑定 this（incontextof）
                 const Value callerThis = cur->thisObj;
                 Object *boundThis = fn->thisObj;
+                // `obj.f(...)` 直接成员调用：TJS2 的属性读取产生 {f, obj} 闭包，
+                // 调用点接收者即 objthis，优先于函数对象自身的绑定。缺了这一步
+                // `this` 会回落到调用者的 this（KAG 的
+                // `with (layer) .resetFrame()` 里裸名回调依赖 this == layer）。
+                // `super.m()` 的接收者是基类对象，语义上仍是「在派生实例上调用
+                // 基类方法」，实例身份由调用者 this 提供，不能替换。
+                if(receiver && receiver->isObject() && !receiver->isNull()) {
+                    auto *receiverObj = receiver->requireObject();
+                    // 显式 incontextof 绑定的闭包被调用点接收者覆盖会丢失
+                    // 原对象（KAG 的 tagHandlers 字典里保存的处理器闭包）。
+                    // 仅当函数没有显式绑定时才采用调用点接收者。
+                    if(!fn->thisObj && receiverObj->typeId() != TypeId::Class)
+                        boundThis = receiverObj;
+                }
 
                 // 直写布局：%0 = 新分配基址，窗口整体在调用者上方（无槽位别名）
                 allocCallFrame(fn->meta, dst, needTail ? argc : 0, /*argWindowDirect=*/true);
@@ -2004,7 +2032,11 @@ namespace cial::vm {
         }
 
         // 其余可调用对象（类对象 new/property 闭包/容器等，call 内压帧）：压栈 +
-        // 虚 call 旧路径（压帧约定：池顶实参区与被调 %0.. 重合），主循环重取新帧
+        // 虚 call 旧路径（压帧约定：池顶实参区与被调 %0.. 重合），主循环重取新帧。
+        // 成员读取未命中返回 void 是 TJS2 的正常语义（脚本用 typeof 探测），
+        // 直接调用 void 应按脚本异常报告，而不是裸 requireObject 触发 C++ TypeError。
+        if(!funcVal.isObject() || funcVal.isNull())
+            throw std::runtime_error("call target is not callable: " + std::string(funcVal.name()));
         for(u64 i = 0; i < argc; ++i)
             push(regs[argRegs[i]]);
         cur->pc = pc;
@@ -2151,11 +2183,24 @@ namespace cial::vm {
                     throw r.getErr();
             }
             const Atom atom = rt.atomTable.intern(*keyText.asString().unwrap());
+            if(object.isObject()) {
+                if(auto *dict = dynamic_cast<Dictionary *>(object.requireObject()); dict && !dict->isClassObject) {
+                    // 与 GetIndex 的键槽读取一致：缺失的 "save" 等键不能被
+                    // Dictionary 类的静态方法误判为存在，否则 postfix-if
+                    // 守卫会放行，随后的嵌套 SetIndex 收到 void receiver。
+                    if(const auto it = dict->members.find(atom); it != dict->members.end())
+                        typeOfValue(it->second, regs[dstReg]);
+                    else
+                        regs[dstReg] = Value{ String{ "undefined" } };
+                    return DispatchRet::Continue;
+                }
+            }
             const auto member = context.findNativeMember(ValueToNativeTypeKey::getId(object), atom);
             bool exists = !object.isObject() || object.requireObject()->hasProp(atom);
             if(!exists && object.requireObject()->typeId() == TypeId::Class) {
                 auto *klass = static_cast<ClassObject *>(object.requireObject());
-                exists = findClassMethod(*this, klass->meta, atom) != nullptr;
+                exists = findClassMethod(*this, klass->meta, atom) != nullptr ||
+                    findClassBase(*this, klass->meta, atom) != nullptr;
             }
             if(!exists && !member.method && !member.getter && !member.accessor.getter) {
                 regs[dstReg] = Value{ String{ "undefined" } };
@@ -2230,7 +2275,12 @@ namespace cial::vm {
         // 被读取的对象。此前这里写 void，导致调用时 this 回落到调用者的
         // this（KAG 的 `orig = this.diffOrigLoadImages; orig(...)` 与
         // with(...) 里的方法调用都依赖 this == 原对象）。
-        regs[receiver] = Value{};
+        // `super.m()` 读的是基类对象上的成员：基类对象只是词法查找基座，
+        // 不是 this，保持 void 让实例身份来自调用者。
+        if(!value.isObject() || value.requireObject()->typeId() != TypeId::Class)
+            regs[receiver] = value;
+        else
+            regs[receiver] = Value{};
         propGetMember(*this, cur, value, atom, regs[dst], pc);
         return DispatchRet::Continue;
     }
@@ -2240,6 +2290,8 @@ namespace cial::vm {
         const u32 atomV = read<u32>(ip, pc); // 成员名 Atom
         const u16 r3 = read<u16>(ip, pc); // dst
         propGetMember(*this, cur, regs[r1], Atom{ atomV }, regs[r3], pc);
+        if(rt.atomTable.get(Atom{ atomV })->str->toStdStr() == "diffOrigLoadImages") {
+        }
         return DispatchRet::Continue;
     }
 
@@ -2525,7 +2577,7 @@ namespace cial::vm {
                 Value{ String{ Common::fromUtf16(std::u16string_view(units).substr(static_cast<size_t>(i), 1)) } };
             return DispatchRet::Continue;
         }
-        throw std::runtime_error("value is not indexable");
+        throw std::runtime_error(fmt::format("value is not indexable: {} ({})", obj.name(), obj));
     }
 
     // a[i] = v 写：数组越界自动扩展补 void（TJS2 行为）；负下标从尾；
@@ -2537,7 +2589,7 @@ namespace cial::vm {
         const Value &obj = regs[r1];
         const Value &idx = regs[r2];
         if(!obj.isObject()) {
-            throw std::runtime_error("value is not indexable");
+            throw std::runtime_error(fmt::format("value is not indexable: {} ({})", obj.name(), obj));
         }
         if(auto *arr = dynamic_cast<Array *>(obj.asObject().unwrap())) {
             const auto i = idx.isVoid() ? 0 : idx.asInteger().unwrap();

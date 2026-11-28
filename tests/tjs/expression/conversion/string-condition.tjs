@@ -1,0 +1,25 @@
+// KAG 裸属性保存为字符串 true；条件判断按 TJS2 的数值转整数规则读取。
+Scripts.execStorage("../../assert.tjs");
+function truth(value) { if (value) return 1; return 0; }
+assertTrue(truth("true") === 1);
+assertTrue(truth("false") === 0);
+assertTrue(truth("-true") === 1);
+assertTrue(truth("1") === 1);
+assertTrue(truth("0") === 0);
+assertTrue(truth(".5") === 0);
+assertTrue(truth("1.5") === 1);
+assertTrue(truth("") === 0);
+assertTrue(truth("abc") === 0);
+assertTrue(truth("12foo") === 1);
+var handlers = %[];
+var loaded = 0;
+handlers.syspage = function(original) {
+    var elm = %[];
+    (global.Dictionary.assign incontextof elm)(original, true);
+    if (elm.uiload) { delete elm.uiload; global.loaded++; }
+};
+handlers.syspage(%[uiload: "true", page: "back"]);
+assertTrue(loaded === 1);
+assertTrue(!"false");
+assertTrue("true" && 1);
+finishTests();

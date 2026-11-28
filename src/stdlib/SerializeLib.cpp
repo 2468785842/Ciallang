@@ -138,7 +138,9 @@ namespace cial::stdlib {
 
         // ---------- 文件 IO ----------
 
-        std::string readFileBytes(const String &name) {
+        std::string readFileBytes(VM *vm, const String &name, const std::string &mode) {
+            if(const auto &storage = vm->context().serializationStorage())
+                return storage->readBinary(name.toStdStr(), mode);
             std::ifstream f(name.toStdStr(), std::ios::binary);
             if(!f)
                 serError("cannot open file");
@@ -146,7 +148,14 @@ namespace cial::stdlib {
             return content;
         }
 
-        void writeFileBytes(const String &name, const std::string &data) {
+        void writeFileBytes(VM *vm, const String &name, const std::string &data, const std::string &mode, bool binary) {
+            if(const auto &storage = vm->context().serializationStorage()) {
+                if(binary)
+                    storage->writeBinary(name.toStdStr(), mode, data);
+                else
+                    storage->writeText(name.toStdStr(), mode, data);
+                return;
+            }
             std::ofstream f(name.toStdStr(), std::ios::binary | std::ios::trunc);
             if(!f)
                 serError("cannot open file");
@@ -156,8 +165,10 @@ namespace cial::stdlib {
         }
 
         // 文本读取：识别 UTF-8/UTF-16LE/BE BOM 并解码为 UTF-8；无 BOM 按原样
-        std::string readTextDecoded(const String &name) {
-            const std::string raw = readFileBytes(name);
+        std::string readTextDecoded(VM *vm, const String &name, const std::string &mode) {
+            if(const auto &storage = vm->context().serializationStorage())
+                return storage->readText(name.toStdStr(), mode);
+            const std::string raw = readFileBytes(vm, name, mode);
             if(raw.size() >= 3 && static_cast<u8>(raw[0]) == 0xEF && static_cast<u8>(raw[1]) == 0xBB &&
                static_cast<u8>(raw[2]) == 0xBF)
                 return raw.substr(3);
@@ -221,6 +232,10 @@ namespace cial::stdlib {
             if(argCount < idx + 1)
                 serError("expects a file name");
             return valueArgToString(args[idx]);
+        }
+
+        std::string storageMode(size_t count, const Value *args) {
+            return count > 1 && !args[1].isVoid() ? valueArgToString(args[1]) : std::string{};
         }
 
         bool modeHasFlag(const size_t argCount, const Value *args, const size_t idx, const char flag) {
@@ -1887,11 +1902,12 @@ namespace cial::stdlib {
 
     // ==================== Array ====================
 
-    Value arrayLoad(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+    Value arrayLoad(VM *vm, const Value &thisObj, const size_t argCount, Value *args) {
         auto *arr = dynamic_cast<Array *>(thisObj.requireObject());
         if(!arr)
             serError("Array.load expects an array");
-        const std::string content = readTextDecoded(makeString(argString(argCount, args, 0)));
+        const std::string content =
+            readTextDecoded(vm, makeString(argString(argCount, args, 0)), storageMode(argCount, args));
 
         // 逐行切分（\r\n|\r|\n；末尾残段非空才算一行）
         arr->elements.clear();
@@ -1913,7 +1929,7 @@ namespace cial::stdlib {
         return thisObj;
     }
 
-    Value arraySave(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+    Value arraySave(VM *vm, const Value &thisObj, const size_t argCount, Value *args) {
         auto *arr = dynamic_cast<Array *>(thisObj.requireObject());
         if(!arr)
             serError("Array.save expects an array");
@@ -1923,7 +1939,7 @@ namespace cial::stdlib {
                 out += valueArgToString(item);
             out += "\r\n";
         }
-        writeFileBytes(makeString(argString(argCount, args, 0)), out);
+        writeFileBytes(vm, makeString(argString(argCount, args, 0)), out, storageMode(argCount, args), false);
         return thisObj;
     }
 
@@ -1931,7 +1947,8 @@ namespace cial::stdlib {
         auto *arr = dynamic_cast<Array *>(thisObj.requireObject());
         if(!arr)
             serError("Array.loadStruct expects an array");
-        const std::string raw = readFileBytes(makeString(argString(argCount, args, 0)));
+        const std::string raw =
+            readFileBytes(vm, makeString(argString(argCount, args, 0)), storageMode(argCount, args));
         if(!isBinaryHeader(raw))
             serError("Array.loadStruct expects a binary struct file");
         BinReader reader{ *vm, reinterpret_cast<const u8 *>(raw.data()) + sizeof(SER_HEADER),
@@ -1949,12 +1966,12 @@ namespace cial::stdlib {
             std::string out{ reinterpret_cast<const char *>(SER_HEADER), sizeof(SER_HEADER) };
             std::vector<const Object *> stack{ arr };
             saveStructBinaryArray(out, arr, stack, vm->rt().atomTable);
-            writeFileBytes(name, out);
+            writeFileBytes(vm, name, out, storageMode(argCount, args), true);
         } else {
             std::string out;
             std::vector<const Object *> stack{ arr };
             saveStructTextArray(out, arr, stack, {}, vm->rt().atomTable);
-            writeFileBytes(name, out);
+            writeFileBytes(vm, name, out, storageMode(argCount, args), false);
         }
         return thisObj;
     }
@@ -1998,7 +2015,8 @@ namespace cial::stdlib {
         if(!dic)
             serError("Dictionary.loadStruct expects a dictionary");
         dic->members.clear(); // 原版在读文件前即清空自身
-        const std::string raw = readFileBytes(makeString(argString(argCount, args, 0)));
+        const std::string raw =
+            readFileBytes(vm, makeString(argString(argCount, args, 0)), storageMode(argCount, args));
         if(isBinaryHeader(raw)) {
             BinReader reader{ *vm, reinterpret_cast<const u8 *>(raw.data()) + sizeof(SER_HEADER),
                               raw.size() - sizeof(SER_HEADER) };
@@ -2007,7 +2025,8 @@ namespace cial::stdlib {
         }
         // 非二进制回落文本结构化：解析结果作为返回值（不写入自身——原版同款怪癖）。
         // 专用解析器而非表达式求值：evalExpr 与外层脚本执行共用 VMState 不可重入
-        const std::string text = readTextDecoded(makeString(argString(argCount, args, 0)));
+        const std::string text =
+            readTextDecoded(vm, makeString(argString(argCount, args, 0)), storageMode(argCount, args));
         TextParser parser{ *vm, text };
         return parser.parseValue();
     }
@@ -2021,12 +2040,12 @@ namespace cial::stdlib {
             std::string out{ reinterpret_cast<const char *>(SER_HEADER), sizeof(SER_HEADER) };
             std::vector<const Object *> stack{ dic };
             saveStructBinaryDictionary(out, dic, stack, vm->rt().atomTable);
-            writeFileBytes(name, out);
+            writeFileBytes(vm, name, out, storageMode(argCount, args), true);
         } else {
             std::string out;
             std::vector<const Object *> stack{ dic };
             saveStructTextDictionary(out, dic, stack, {}, vm->rt().atomTable);
-            writeFileBytes(name, out);
+            writeFileBytes(vm, name, out, storageMode(argCount, args), false);
         }
         return thisObj;
     }

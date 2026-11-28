@@ -4,13 +4,16 @@ Scripts.execStorage("../../assert.tjs");
 var a = [1, 2, 3];
 a.insert(1, 9);
 var j1 = a.join("-");
-a.remove(1);
+a.erase(1);
 a.reverse();
 var j2 = a.join(",");
-a.erase();
+a.clear();
 var c = a.count;
 assertTrue(((j1)) == "1-9-2-3");
 assertTrue(((j2)) == "3,2,1");
 assertTrue(((int)(c)) == 0);
+var values = [1, 9, 1];
+assertTrue(values.remove(1) === 2);
+assertTrue(values.join(",") === "9");
 
 finishTests();

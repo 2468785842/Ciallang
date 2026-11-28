@@ -20,25 +20,27 @@ namespace cial {
         vmState.regRef(ret) = Value{ vmState.rt.create<Array>(&vmState.rt).get() };
     }
 
-    // count/length 属性可写（TJS2 语义）：调大补 void、调小截断；其余命名成员当前不支持
+    // count/length 属性可写：调大补 void、调小截断；其他名称保存在对象槽位。
     void Array::setProp(const Atom a, const Value &v) {
         if(isCountAtom(a)) {
             const auto n = static_cast<size_t>(v.isVoid() ? 0 : v.asInteger().unwrap());
             elements.resize(n);
             return;
         }
-        throw std::runtime_error("Array does not support named member");
+        _props[a] = v;
     }
 
     Value Array::getProp(const Atom a) {
         if(isCountAtom(a)) {
             return Value{ Integer{ static_cast<Integer>(elements.size()) } };
         }
+        if(const auto it = _props.find(a); it != _props.end())
+            return it->second;
         throw std::runtime_error("Array does not support named member");
     }
 
-    bool Array::hasProp(const Atom a) const { return isCountAtom(a); }
+    bool Array::hasProp(const Atom a) const { return isCountAtom(a) || _props.contains(a); }
 
-    bool Array::delProp(const Atom) { return false; }
+    bool Array::delProp(const Atom name) { return _props.erase(name) > 0; }
 
 } // namespace cial

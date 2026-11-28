@@ -42,8 +42,9 @@ namespace cial::stdlib {
     // remove(index)：移除指定位置元素
     Value arrayRemove(VM *vm, const Value &thisObj, size_t argCount, Value *args);
 
-    // erase()：清空全部元素
-    void arrayErase(VM *vm, const Value &thisObj, size_t argCount);
+    // clear()：清空全部元素；erase(index)：只删除指定位置（支持负下标）。
+    void arrayClear(VM *vm, const Value &thisObj, size_t argCount);
+    void arrayErase(VM *vm, const Value &thisObj, size_t argCount, Value *args);
 
     // reverse()：原地反转
     void arrayReverse(VM *vm, const Value &thisObj, size_t argCount);

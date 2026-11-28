@@ -9,6 +9,18 @@ namespace cial {
         std::string text; // 解码后的 UTF-8 源码，进入前端时仍执行严格校验。
     };
 
+    // Optional per-context storage for Array/Dictionary serialization. Binary
+    // methods transport bytes unchanged; text methods own decoding/encoding and
+    // preserve the caller's mode string (including host-specific modes).
+    class SerializationStorage {
+    public:
+        virtual ~SerializationStorage() = default;
+        virtual std::string readBinary(std::string_view name, std::string_view mode) = 0;
+        virtual void writeBinary(std::string_view name, std::string_view mode, std::string_view bytes) = 0;
+        virtual std::string readText(std::string_view name, std::string_view mode) = 0;
+        virtual void writeText(std::string_view name, std::string_view mode, std::string_view text) = 0;
+    };
+
     class TextStorageReader {
     public:
         virtual ~TextStorageReader() = default;

@@ -136,28 +136,44 @@ namespace cial::TypeConverter {
     }
 
     Ret<Value> stringToNumber(const String &str) {
-        String body{};
-        const int sign = stripSign(str, body);
-        auto error = Ret<Value>::err(ErrCode::InvalidCast, "cannot convert string to number"_str);
-        if(sign == 0)
-            return error;
+        // TJS2 TJSParseNumber accepts keyword values and a leading decimal
+        // point. Failed text conversion yields integer zero (including empty
+        // text), rather than raising an exception for KAG's bare "true" flags.
+        const auto text = str.toStdStr();
+        size_t start = 0;
+        auto skipSpace = [&] {
+            while(start < text.size() && static_cast<unsigned char>(text[start]) <= 0x20)
+                ++start;
+        };
+        skipSpace();
+        int sign = 1;
+        if(start < text.size() && (text[start] == '+' || text[start] == '-')) {
+            if(text[start] == '-')
+                sign = -1;
+            ++start;
+            skipSpace();
+        }
+        const auto zero = Ret<Value>::ok(Value{ Integer{ 0 } });
+        if(start == text.size())
+            return zero;
+        const String body{ text.substr(start) };
         Common::SourceFile source{};
         Common::Result result{};
         source.load(result, body.toStdStr());
         if(result.isFailed())
-            return error;
+            return zero;
         PreProcessor pp{};
         syntax::Lexer lexer{ source, pp };
         syntax::Token *token{};
         lexer.next(token, false);
         if(token->type() != syntax::TokenType::ConstVal)
-            return error;
+            return zero;
         // 保留词法数值类型：不能先转 Integer，否则 +"1.5" 会被截成 1。
         if(token->valueType() == syntax::TokenValueType::Integer)
             return Ret<Value>::ok(Value{ sign * token->getInteger() });
         if(token->valueType() == syntax::TokenValueType::Real)
             return Ret<Value>::ok(Value{ Real{ sign * token->getReal().value() } });
-        return error;
+        return zero;
     }
 
     Ret<Integer> stringToInteger(const String &str) {

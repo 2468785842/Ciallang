@@ -51,8 +51,10 @@ namespace cial::stdlib {
             .method(
                 "remove"_str, &stdlib::arrayRemove,
                 api::signature({ { .name = "index", .type = "Integer" } }, "any", "移除并返回指定元素；越界抛出异常。"))
-            .method("clear"_str, &stdlib::arrayErase, api::signature({}, "void", "清空元素。"))
-            .method("erase"_str, &stdlib::arrayErase, api::signature({}, "void", "清空元素。"))
+            .method("clear"_str, &stdlib::arrayClear, api::signature({}, "void", "清空元素。"))
+            .method(
+                "erase"_str, &stdlib::arrayErase,
+                api::signature({ { .name = "index", .type = "Integer" } }, "void", "删除指定位置的元素，支持负下标。"))
             .method("reverse"_str, &stdlib::arrayReverse, api::signature({}, "void", "原地反转元素顺序。"))
             .method("join"_str, &stdlib::arrayJoin,
                     api::signature({ { .name = "delim", .type = "String", .optional = true, .defaultText = "\",\"" } },
@@ -88,7 +90,7 @@ namespace cial::stdlib {
                                .accessSpecified = true,
                                .hasGetter = true,
                                .hasSetter = true });
-        context.registerClass<Array>("Array"_str, &context.rt());
+        context.registerClass<Array>("Array"_str, &context.rt())->isClassObject = true;
     }
 
     namespace {
@@ -193,6 +195,13 @@ namespace cial::stdlib {
             }
             return Value{};
         }
+        if(vm->rt().hostArrayAssignHook && vm->rt().hostArrayAssignHook(source, arr))
+            return Value{};
+        if(vm->rt().hostEnumMembersHook)
+            vm->rt().hostEnumMembersHook(source, [&](Atom name, const Value &value) {
+                arr->elements.push_back(Value{ String{ *vm->rt().atomTable.get(name)->str } });
+                arr->elements.push_back(value);
+            });
         return Value{};
     }
 
@@ -236,7 +245,20 @@ namespace cial::stdlib {
         return front;
     }
 
-    void arrayErase(VM *, const Value &thisObj, size_t) { asArray(thisObj)->elements.clear(); }
+    void arrayClear(VM *, const Value &thisObj, size_t) { asArray(thisObj)->elements.clear(); }
+
+    void arrayErase(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+        if(argCount < 1)
+            throw std::runtime_error("Array.erase expects an index");
+        auto *array = asArray(thisObj);
+        auto index = args[0].asInteger().unwrap();
+        const auto size = static_cast<Integer>(array->elements.size());
+        if(index < 0)
+            index += size;
+        if(index < 0 || index >= size)
+            throw std::runtime_error("array erase index out of range");
+        array->elements.erase(array->elements.begin() + index);
+    }
 
     void arrayReverse(VM *, const Value &thisObj, size_t) {
         auto *arr = asArray(thisObj);

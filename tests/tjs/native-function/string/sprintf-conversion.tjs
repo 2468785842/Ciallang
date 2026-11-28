@@ -1,0 +1,11 @@
+// sprintf 的 %s 按 TJS2 AsString 语义转换任意值（整数/实数/void），
+// KAG 的错误行日志依赖 "%s:%s: %s".sprintf(filename, curLine, msg)。
+Scripts.execStorage("../../assert.tjs");
+
+assertTrue(("%s".sprintf(10)) == "10");
+assertTrue(("%5s".sprintf(7)) == "    7");
+assertTrue(("%-5s".sprintf(7)) == "7    ");
+assertTrue(("%s:%s: %s".sprintf("custom.ks", 33, "メッセージ")) == "custom.ks:33: メッセージ");
+assertTrue(("%s".sprintf(1.5)) == "1.5");
+
+finishTests();

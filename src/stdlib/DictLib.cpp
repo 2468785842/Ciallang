@@ -27,16 +27,15 @@ namespace cial::stdlib {
                          .doc = "字典中的键值对数量；只读。",
                          .accessSpecified = true,
                          .hasGetter = true });
-        context.registerClass<Dictionary>("Dictionary"_str);
+        context.registerClass<Dictionary>("Dictionary"_str, true);
     }
 
     namespace {
-        Dictionary *asDict(const Value &thisObj) {
-            // typeId 直判替代 dynamic_cast（Dictionary 为 final，二者等价），见 asArray 同注
+        Object *asDict(const Value &thisObj) {
             auto *obj = thisObj.requireObject();
-            if(obj->typeId() != TypeId::Dictionary)
+            if(obj->typeId() != TypeId::Dictionary && !obj->instanceOf(Runtime::ATOM_DICTIONARY))
                 throw std::runtime_error("Dictionary receiver required");
-            return static_cast<Dictionary *>(obj);
+            return obj;
         }
 
         // 键统一字符串化（Atom 化）
@@ -50,23 +49,47 @@ namespace cial::stdlib {
         }
     } // namespace
 
-    void dictAssign(VM *, const Value &thisObj, const size_t argCount, Value *args) {
+    void dictAssign(VM *vm, const Value &thisObj, const size_t argCount, Value *args) {
         if(argCount < 1)
             throw std::runtime_error("Dictionary.assign expects a dictionary");
         auto *dst = asDict(thisObj);
-        auto *src = dynamic_cast<Dictionary *>(args[0].asObject().unwrap());
-        if(!src)
-            throw std::runtime_error("Dictionary.assign expects a dictionary");
-        dst->members = src->members;
+        auto *source = args[0].requireObject();
+        if(source == dst)
+            return;
+        const bool clear = argCount < 2 || args[1].isVoid() || args[1].asBool();
+        if(clear)
+            dictClear(vm, thisObj, 0);
+        if(auto *src = dynamic_cast<Dictionary *>(source)) {
+            for(const auto &[name, value] : src->members)
+                dst->setProp(name, value);
+            return;
+        }
+        if(vm->rt().hostEnumMembersHook &&
+           vm->rt().hostEnumMembersHook(source, [&](Atom name, const Value &value) { dst->setProp(name, value); }))
+            return;
+        throw std::runtime_error("Dictionary.assign expects a dictionary");
     }
 
-    void dictClear(VM *, const Value &thisObj, size_t) { asDict(thisObj)->members.clear(); }
+    void dictClear(VM *vm, const Value &thisObj, size_t) {
+        auto *obj = asDict(thisObj);
+        if(auto *dict = dynamic_cast<Dictionary *>(obj)) {
+            dict->members.clear();
+            return;
+        }
+        Vec<Atom> keys;
+        if(vm->rt().hostEnumMembersHook &&
+           vm->rt().hostEnumMembersHook(obj, [&](Atom name, const Value &) { keys.push_back(name); })) {
+            for(const auto key : keys)
+                obj->delProp(key);
+            return;
+        }
+        throw std::runtime_error("Dictionary.clear cannot enumerate the receiver");
+    }
 
     Value dictErase(VM *vm, const Value &thisObj, const size_t argCount, Value *args) {
         if(argCount < 1)
             throw std::runtime_error("Dictionary.erase expects a key");
-        auto *dict = asDict(thisObj);
-        return Value{ Integer{ dict->members.erase(keyToAtom(vm, args[0])) > 0 } };
+        return Value{ Integer{ asDict(thisObj)->delProp(keyToAtom(vm, args[0])) } };
     }
 
 } // namespace cial::stdlib

@@ -1,0 +1,25 @@
+// 标准库 String.escape：对齐 TJS2 tTJSCString::EscapeC
+// 只转义控制字符、反斜线、单双引号，非 ASCII 原样保留；结果可被 eval 还原。
+Scripts.execStorage("../../assert.tjs");
+
+var name = "【システム】切替２";
+var escaped = name.escape();
+assertTrue(escaped == name);
+assertTrue(((int)escaped.length) == 9);
+var roundtrip = ('"' + escaped + '"')!;
+assertTrue(roundtrip == name);
+
+var control = "A\nB\"C\\D'e";
+var ctrlEscaped = control.escape();
+assertTrue(ctrlEscaped == "A\\nB\\\"C\\\\D\\'e");
+var ctrlRoundtrip = ('"' + ctrlEscaped + '"')!;
+assertTrue(ctrlRoundtrip == control);
+
+// \xHH 后紧跟十六进制字符时继续转义，避免被词法器并入同一个转义。
+var hexSource = "\x01" + "abc";
+var hexFollow = hexSource.escape();
+assertTrue(hexFollow == "\\x01\\x61\\x62\\x63");
+var hexRoundtrip = ('"' + hexFollow + '"')!;
+assertTrue(hexRoundtrip == hexSource);
+
+finishTests();

@@ -499,13 +499,15 @@ namespace cial::inter {
                 Register objectReg{ 0 }, keyReg{ 0 };
                 bool memberTypeof = false;
                 if(const auto *index = dynamic_cast<const syntax::IndexExprNode *>(node->rhs)) {
-                    if(!expectValue(index->lhs, objectReg) || !expectValue(index->index, keyReg)) return;
+                    if(!expectValue(index->lhs, objectReg) || !expectValue(index->index, keyReg))
+                        return;
                     memberTypeof = true;
                 } else if(const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->rhs);
                           member && member->token.type() == syntax::TokenType::Dot) {
                     const auto *name = dynamic_cast<const syntax::IdentifierExprNode *>(member->rhs);
                     if(name) {
-                        if(!expectValue(member->lhs, objectReg)) return;
+                        if(!expectValue(member->lhs, objectReg))
+                            return;
                         keyReg = allocateRegister();
                         _chunk->emit<Load>(keyReg, _chunk->addConstant(getAtomFromToken(name->token)));
                         memberTypeof = true;
@@ -723,8 +725,7 @@ namespace cial::inter {
                     // &obj[key]：KAG 的 system.tjs 写 `? &_object[name] : &dummyProp`。
                     // 下标读取本身不触发 property getter 包装，语义与 & 一致。
                     Register objectReg{ 0 }, keyReg{ 0 };
-                    if(!expectValue(index->lhs, objectReg) ||
-                       !expectValue(index->index, keyReg))
+                    if(!expectValue(index->lhs, objectReg) || !expectValue(index->index, keyReg))
                         return;
                     _chunk->emit<GetIndex>(objectReg, keyReg, dst);
                     freeRegister(keyReg);
@@ -1146,8 +1147,7 @@ namespace cial::inter {
             // &identifier = v（旧版 SPDS 的裸名形态）：把值写进本作用域槽位，
             // 不触发 property setter。KAG 的 system.tjs 用
             // `return (&execDialog = ret);` 替换只读 getter 背后的槽。
-            if(const auto *identifier =
-                   dynamic_cast<const syntax::IdentifierExprNode *>(expr->rhs)) {
+            if(const auto *identifier = dynamic_cast<const syntax::IdentifierExprNode *>(expr->rhs)) {
                 const Atom name = getAtomFromToken(identifier->token);
                 Register src{ 0 };
                 if(!expectValue(node->rhs, src))
@@ -1465,8 +1465,10 @@ namespace cial::inter {
                         getFuncMeta =
                             generateFuncMeta(propertyDeclNode->getter->parameters, propertyDeclNode->getter->body);
 
-                    if(setFuncMeta) setFuncMeta->ownerClass = classMeta;
-                    if(getFuncMeta) getFuncMeta->ownerClass = classMeta;
+                    if(setFuncMeta)
+                        setFuncMeta->ownerClass = classMeta;
+                    if(getFuncMeta)
+                        getFuncMeta->ownerClass = classMeta;
                     auto *propMeta = _rt.createCompilationObject<PropMeta>(setFuncMeta, getFuncMeta);
 
                     const auto varName = getAtomFromToken(propertyDeclNode->token);
@@ -1560,6 +1562,8 @@ namespace cial::inter {
                 if(hasCollapse)
                     gen._chunk->emitRaw<CollapseArgs>(collapseReg, Integer{ collapseBase });
 
+                // 默认值属于函数调用环境，不是生成器的虚拟全局层。
+                gen.beginScope();
                 for(const auto &[paramReg, exprNode] : defaultParams) {
                     // 仅当实参为 void(未传)时才以默认值覆盖
                     const Register voidFlag = gen.allocateRegister();
@@ -1576,6 +1580,7 @@ namespace cial::inter {
                     gen.freeRegister(voidFlag);
                     gen.freeRegister(defaultParamReg);
                 }
+                gen.endScope();
             }
 
 
@@ -2195,6 +2200,9 @@ namespace cial::inter {
         if(hasCollapse)
             gen._chunk->emitRaw<CollapseArgs>(collapseReg, Integer{ collapseBase });
 
+        // 函数体尚未打开 BlockStmt 作用域；默认值也必须在调用环境中
+        // 用 GThis 查找成员，而不是虚拟全局层的 GGlobal。
+        gen.beginScope();
         for(const auto &[paramReg, exprNode] : defaultParams) {
             // 默认参数语义（TJS2）：仅当对应实参为 void(未传)时才以默认值覆盖，
             // 否则实参已占据参数寄存器。降糖为 TestVoid + 条件跳过
@@ -2212,6 +2220,7 @@ namespace cial::inter {
             gen.freeRegister(voidFlag);
             gen.freeRegister(defaultParamReg);
         }
+        gen.endScope();
 
         OptReg ignoreReg{};
         auto funChunk = gen.parseAst(body, ignoreReg);

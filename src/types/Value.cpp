@@ -107,12 +107,13 @@ namespace cial {
             case ValueType::Object:
                 return _data.object != nullptr;
             case ValueType::String: {
-                // TJS2 tTJSVariant::operator bool：字符串取 AsInteger() != 0，
-                // 而 tTJSVariantString::ToInteger 对非数字串得到 0 而非报错。
-                // 这里曾直接 asInteger().value()，非数字串（"x"）转化失败时
-                // 命中 Ret::value() 的断言并 abort——KAG 的条件表达式大量
-                // 使用 `typeof x != "undefined"` 这类字符串真值判断。
-                const auto integer = asInteger();
+                // TJS2 的字符串真值先解析数值，再转整数；KAG 省略值的
+                // 裸属性是字符串 "true"，也必须参与关键字数值解析。
+                // asInteger 的严格首字符检查会把它误判为假，跳过标签分支。
+                const auto number = TypeConverter::stringToNumber(*asString().value());
+                if(number.isFailed())
+                    return false;
+                const auto integer = number.value().asInteger();
                 return !integer.isFailed() && integer.value() != 0;
             }
             case ValueType::Octet:

@@ -63,14 +63,12 @@ namespace cial {
         inline size_t nextFailure = 0;
         inline size_t failureCount = 0;
         inline std::mutex failureMutex;
-        [[noreturn]] inline void fail(const char *operation, const Err *error,
-                                     std::source_location loc) {
+        [[noreturn]] inline void fail(const char *operation, const Err *error, std::source_location loc) {
             std::ostringstream out;
-            out << "Ret::" << operation << " at " << loc.file_name() << ':'
-                << loc.line() << " (" << loc.function_name() << ')';
+            out << "Ret::" << operation << " at " << loc.file_name() << ':' << loc.line() << " (" << loc.function_name()
+                << ')';
             if(error)
-                out << ": ErrCode=" << static_cast<int>(error->code)
-                    << " message=" << error->what();
+                out << ": ErrCode=" << static_cast<int>(error->code) << " message=" << error->what();
             else
                 out << ": no stored error";
             auto message = out.str();
@@ -78,7 +76,8 @@ namespace cial {
                 std::lock_guard<std::mutex> lock(failureMutex);
                 failures[nextFailure] = message;
                 nextFailure = (nextFailure + 1) % failures.size();
-                if(failureCount < failures.size()) ++failureCount;
+                if(failureCount < failures.size())
+                    ++failureCount;
             }
             throw std::runtime_error(message);
         }
@@ -121,9 +120,9 @@ namespace cial {
         [[nodiscard]] bool isFailed() const noexcept { return !_ok; }
 
 #ifdef CIAL_RET_DIAGNOSTICS
-        [[nodiscard]] const T &value(
-            std::source_location loc = std::source_location::current()) const {
-            if(!_ok) RetDebug::fail("value", _error ? &*_error : nullptr, loc);
+        [[nodiscard]] const T &value(std::source_location loc = std::source_location::current()) const {
+            if(!_ok)
+                RetDebug::fail("value", _error ? &*_error : nullptr, loc);
 #else
         [[nodiscard]] const T &value() const {
             assert(_ok);
@@ -132,9 +131,9 @@ namespace cial {
         }
 
 #ifdef CIAL_RET_DIAGNOSTICS
-        [[nodiscard]] const Err &getErr(
-            std::source_location loc = std::source_location::current()) const {
-            if(_ok || !_error) RetDebug::fail("getErr", nullptr, loc);
+        [[nodiscard]] const Err &getErr(std::source_location loc = std::source_location::current()) const {
+            if(_ok || !_error)
+                RetDebug::fail("getErr", nullptr, loc);
 #else
         [[nodiscard]] const Err &getErr() const {
             assert(!_ok);
@@ -188,9 +187,9 @@ namespace cial {
         [[nodiscard]] bool isFailed() const noexcept { return !_ok; }
 
 #ifdef CIAL_RET_DIAGNOSTICS
-        [[nodiscard]] Err getErr(
-            std::source_location loc = std::source_location::current()) const {
-            if(_ok || !_error) RetDebug::fail("getErr", nullptr, loc);
+        [[nodiscard]] Err getErr(std::source_location loc = std::source_location::current()) const {
+            if(_ok || !_error)
+                RetDebug::fail("getErr", nullptr, loc);
 #else
         [[nodiscard]] Err getErr() const {
             assert(!_ok);

@@ -1,0 +1,14 @@
+// 字符串一元 + 接受 KAG 裸属性 true、空串、数值前缀和小数，非法数值文本返回 0。
+Scripts.execStorage("../../assert.tjs");
+function number(v) { return +v; }
+assertTrue(number("true") === 1);
+assertTrue(number("false") === 0);
+assertTrue(number("-true") === -1);
+assertTrue(number("") === 0);
+assertTrue(number(" \t") === 0);
+assertTrue(number("abc") === 0);
+assertTrue(number("12foo") === 12);
+assertTrue(number(".5") === 0.5);
+assertTrue(number(" - .5") === -0.5);
+assertTrue(number("1.5") === 1.5);
+finishTests();

@@ -44,22 +44,54 @@ namespace cial {
         vm.callValue(Value{ fn.get() }, 0, nullptr);
     }
 
+    namespace {
+        ClassObject *findClassBase(vm::VMState &state, const ClassMeta *meta, const Atom name,
+                                   std::unordered_set<const ClassMeta *> &visited) {
+            if(!meta || !visited.insert(meta).second)
+                return nullptr;
+            const auto basePc = state.curFrame() ? state.getPC() : 0;
+            for(const Atom parent : meta->extends | std::views::reverse) {
+                if(!state.globalHas(parent))
+                    continue;
+                // Class member lookup uses the same lazy base resolution as instance lookup.
+                const Value base = state.resolveGlobalBase(parent, basePc);
+                auto *klass =
+                    base.isObject() && !base.isNull() ? dynamic_cast<ClassObject *>(base.requireObject()) : nullptr;
+                if(!klass)
+                    continue;
+                if(klass->meta && klass->meta->className == name)
+                    return klass;
+                if(auto *ancestor = findClassBase(state, klass->meta, name, visited))
+                    return ancestor;
+            }
+            return nullptr;
+        }
+    } // namespace
+
+    ClassObject *findClassBase(vm::VMState &state, const ClassMeta *meta, const Atom name) {
+        std::unordered_set<const ClassMeta *> visited;
+        return findClassBase(state, meta, name, visited);
+    }
+
     FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name) {
         std::unordered_set<const ClassMeta *> visited;
         auto find = [&](const ClassMeta *current, auto &self) -> FuncMeta * {
-            if(!current || !visited.insert(current).second) return nullptr;
+            if(!current || !visited.insert(current).second)
+                return nullptr;
             const auto index = current->hasMember(name);
             if(index >= 0) {
                 const auto shape = current->getMemberShape(index);
                 return shape.isMethod && !shape.isStatic ? current->getMember(index).funcMeta : nullptr;
             }
             for(const Atom parent : current->extends | std::views::reverse) {
-                if(!state.globalHas(parent)) continue;
+                if(!state.globalHas(parent))
+                    continue;
                 // 基类名可能指向惰性 property，必须解引用 getter。
-                const Value base = state.resolveGlobalBase(parent, state.getPC());
+                const Value base = state.resolveGlobalBase(parent, state.curFrame() ? state.getPC() : 0);
                 if(base.isObject() && !base.isNull()) {
                     if(auto *klass = dynamic_cast<ClassObject *>(base.requireObject())) {
-                        if(auto *method = self(klass->meta, self)) return method;
+                        if(auto *method = self(klass->meta, self))
+                            return method;
                     }
                 }
             }
@@ -70,9 +102,9 @@ namespace cial {
 
     ClassObject::ClassObject(ClassMeta *classMeta, Runtime *rt) : meta(classMeta), _rt(rt) {}
     namespace {
-        void invokeClassScript(FuncMeta *meta, DataObject *instance, vm::VMState &state,
-                               size_t count = 0) {
-            if(!meta) return;
+        void invokeClassScript(FuncMeta *meta, DataObject *instance, vm::VMState &state, size_t count = 0) {
+            if(!meta)
+                return;
             Vec<Value> args;
             if(count) {
                 const auto *source = state.curFrame()->getArgs(count);
@@ -190,6 +222,19 @@ namespace cial {
             // 兼容依赖此形态的脚本；super 解析走 extends 兜底（Super dispatch 已有）
             const auto dataObject = vmState.rt.create<DataObject>(&vmState, this);
             initClassFields(dataObject.get(), this, vmState);
+            // 没有构造器就没有显式 super.Base() 来登记基类实例：这里补登记，
+            // 让 `super.m()`（Super dispatch 的 getSuperClass 快路径）与派生链
+            // 在无构造器类上同样可用。TJS2 的 ctClass 初始化会为每个基类建立
+            // SuperClassGetter，与此对应。
+            for(const Atom extName : meta->extends) {
+                if(dataObject->getSuperClass(extName))
+                    continue;
+                const Value base = vmState.resolveGlobalBase(extName, vmState.getPC());
+                if(base.isObject() && !base.isNull()) {
+                    if(auto *parent = dynamic_cast<ClassObject *>(base.requireObject()))
+                        dataObject->setSuperClass(extName, parent);
+                }
+            }
             vmState.pop(argCount);
             vmState.regRef(ret) = Value{ dataObject.get() };
             return;
@@ -199,10 +244,16 @@ namespace cial {
         if(CallFrame *curFrame = vmState.curFrame(); curFrame->thisObj.isObject()) {
             if(auto *dataObject = dynamic_cast<DataObject *>(curFrame->thisObj.asObject().value())) {
                 const auto *owner = curFrame->funcMeta && curFrame->funcMeta->ownerClass
-                    ? curFrame->funcMeta->ownerClass : dataObject->klass()->meta;
+                    ? curFrame->funcMeta->ownerClass
+                    : dataObject->klass()->meta;
                 for(const auto &extName : owner->extends) {
 
-                    if(extName == meta->constructor->name) {
+                    // extends may name a property/alias rather than the actual
+                    // constructor. Match the resolved class as well as its name.
+                    const bool sameName = extName == meta->constructor->name;
+                    const Value base = sameName ? Value{} : vmState.resolveGlobalBase(extName, vmState.getPC());
+                    const bool sameClass = base.isObject() && !base.isNull() && base.requireObject() == this;
+                    if(sameName || sameClass) {
                         invokeClassScript(meta->constructor, dataObject, vmState, argCount);
                         // 这里正在调用的 `this` 就是已解析的基类对象，无需再读
                         // 全局名（那会再执行一次惰性 property getter，甚至在
@@ -220,9 +271,19 @@ namespace cial {
         newClass(dataObject.get(), this, vmState, ret, argCount);
 
         for(const Atom extName : meta->extends) {
-            if(!dataObject->getSuperClass(extName)) {
-                throw std::runtime_error("The super class is not initialized in the derived class constructor.");
+            if(dataObject->getSuperClass(extName))
+                continue;
+            // 派生类构造器没有显式 `super.Base()` 时，基类实例链仍由类定义决定：
+            // TJS2 的 ctClass 初始化会为每个基类建立 SuperClassGetter，与是否调用
+            // 基类构造器无关。缺了这一步 `super.m()` 会报「super class is not
+            // initialized」，而 KAG 的派生层普遍省略基类构造器调用。
+            const Value base = vmState.resolveGlobalBase(extName, vmState.getPC());
+            if(base.isObject() && !base.isNull()) {
+                if(auto *parent = dynamic_cast<ClassObject *>(base.requireObject()))
+                    dataObject->setSuperClass(extName, parent);
             }
+            if(!dataObject->getSuperClass(extName))
+                throw std::runtime_error("The super class is not initialized in the derived class constructor.");
         }
 
         vmState.pop(argCount);
@@ -248,6 +309,16 @@ namespace cial {
                     const auto fun = _rt->create<Function>(meta->getMember(i).funcMeta);
                     return Value{ fun.get() };
                 }
+                // 类对象上的 property 定义本身可作为引用取出
+                // （`&global.KAGEnvImage.disp incontextof this`）：返回
+                // 带成员元数据的 Property，由 incontextof 换绑到实例。
+                if(shape.isProp) {
+                    const auto member = meta->getMember(i);
+                    if(member.propMeta) {
+                        const auto prop = _rt->create<Property>(nullptr, member.propMeta);
+                        return Value{ prop.get() };
+                    }
+                }
             }
             // 构造器不在成员表（Parser 单独分离），但 super.<Ctor>() 形态需要访问：
             // 返回类对象本身（而非 Function），Call 时走 ClassObject::call 的
@@ -261,11 +332,12 @@ namespace cial {
     }
 
     bool ClassObject::hasProp(const Atom a) const {
-        if(_props.contains(a)) return true;
-        if(!meta) return false;
+        if(_props.contains(a))
+            return true;
+        if(!meta)
+            return false;
         const auto index = meta->hasMember(a);
-        return (index >= 0 && meta->getMemberShape(index).isMethod) ||
-               (a == meta->className && meta->constructor);
+        return (index >= 0 && meta->getMemberShape(index).isMethod) || (a == meta->className && meta->constructor);
     }
 
     bool ClassObject::delProp(const Atom a) {
@@ -309,8 +381,25 @@ namespace cial {
                 const auto &candidate = it->second;
                 if(candidate.isObject() && !candidate.isNull()) {
                     const auto type = candidate.requireObject()->typeId();
-                    if(type == TypeId::Function || type == TypeId::NativeFunction || type == TypeId::Property)
+                    if(type == TypeId::Function || type == TypeId::NativeFunction || type == TypeId::Property) {
+                        // 类槽里的方法取出时绑定当前实例：KAG 的 diffimage.tjs 保存
+                        // `diffOrigLoadImages = loadImages` 后经 `orig(...)` 回调，
+                        // 未绑定实例的 this 会让它回落到 global 并再次取到重写后的
+                        // 同名方法，形成无限递归。
+                        if(type == TypeId::Function) {
+                            auto *fn = static_cast<Function *>(candidate.asObject().unwrap());
+                            const auto bound = _vmState->context.rt().create<Function>(fn->meta);
+                            bound->thisObj = this;
+                            return Value{ bound.get() };
+                        }
+                        if(type == TypeId::NativeFunction) {
+                            auto *fn = static_cast<NativeFunction *>(candidate.asObject().unwrap());
+                            const auto bound = _vmState->context.rt().create<NativeFunction>(*fn);
+                            bound->setThisObj(Value{ this });
+                            return Value{ bound.get() };
+                        }
                         return candidate;
+                    }
                 }
             }
         }
@@ -335,7 +424,8 @@ namespace cial {
         if(_props.contains(a))
             return true;
 
-        if(findClassMethod(*_vmState, _class->meta, a)) return true;
+        if(findClassMethod(*_vmState, _class->meta, a))
+            return true;
 
         if(_nativeBase && _nativeBase->hasProp(a))
             return true;

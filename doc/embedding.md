@@ -273,3 +273,19 @@ getter 的同步哨兵按 VMState 惰性缓存，嵌套访问复用同一份已�
 写入已存在的原生成员调用其 `setProp`，脚本自有字段继续遮蔽原生同名字段；删除也保持同一成员面。
 此入口不复制原生对象，不改变脚本实例身份，也不自动实现宿主的原生实例/构造协议。
 外部 `ClassObject` 可以提供没有脚本字段初始化器的元数据，继承初始化会跳过该空初始化器。
+
+
+### 宿主容器的显式 assign
+
+嵌入方可设置 `Runtime::hostArrayAssignHook` 与 `Runtime::hostEnumMembersHook`
+（`src/runtime/Runtime.hpp`），供 `Array.assign` / `Dictionary.assign` 从外部对象复制成员。
+数组专用钩子复制顺序元素，优先于通用成员枚举；通用枚举回调接收 Atom 名与 Value，
+Array 将其展开为 name/value 对，Dictionary 按键写入并遵循第二参数 clear（默认 true）。
+返回 false 表示该钩子不支持此源对象；钩子异常沿既有脚本异常协议传播。
+
+这些入口只在脚本显式要求 assign 时复制，不替换原宿主对象或深复制嵌套对象，
+因此元素中的对象仍应复用嵌入方的身份缓存。调用时源实参和目标容器已由 VM 保活；
+枚举方在可能触发 GC 的转换期间仍需用 RootGuard / Handle 保活临时 Value，
+访问器返回后目标容器须立即接管其 GC 可见引用。
+KrKr2 适配通过真实 TJS Array NativeInstanceSupport 或 EnumMembers(TJS_IGNOREPROP)
+实现，忽略隐藏成员；SDK 默认未安装这些宿主钩子。

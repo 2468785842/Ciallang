@@ -206,8 +206,8 @@ if(CIAL_BUILD_CLI OR CIAL_BUILD_FORMATTER)
     find_package(argparse CONFIG REQUIRED)
 endif()
 
-if(CIAL_BUILD_CLI)
-    # 工具共享的编译编排与诊断渲染；main.cpp 与 Repl 留给 cial。
+if(CIAL_BUILD_CLI OR CIAL_BUILD_TESTS)
+    # 工具和声明文件执行侧测试共享的编译编排与诊断渲染；main.cpp 与 Repl 留给 cial。
     # 生成的 Version.hpp 只被 Options.cpp（parseOptions --version）引用
     add_library(cialcli STATIC
         src/cli/Compilation.cpp
@@ -223,6 +223,9 @@ if(CIAL_BUILD_CLI)
         target_compile_options(cialcli PRIVATE /EHsc /MP /utf-8)
     endif()
 
+endif()
+
+if(CIAL_BUILD_CLI)
     add_executable(cial
         src/main.cpp
         src/cli/Options.cpp

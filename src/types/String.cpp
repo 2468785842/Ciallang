@@ -138,24 +138,27 @@ namespace cial {
                 case 's': {
                     if(in >= paramCount)
                         throw std::runtime_error("Insufficient parameters for %s");
-                    if(String *str = params[in++].asString().unwrap()) {
-                        const char *sdata = str->getData();
-                        size_t sLen = str->length();
+                    // TJS2 的 %s 使用 tTJSVariant::AsString 语义：整数/实数/void
+                    // 也转换成字符串，只有无法转换的 octet 不输出。
+                    Value converted = params[in++];
+                    if(converted.toString().isFailed())
+                        break;
+                    const String *str = converted.asString().unwrap();
+                    const char *sdata = str->getData();
+                    size_t sLen = str->length();
 
-                        if(size_t len =
-                               prec >= 0 && static_cast<size_t>(prec) < sLen ? static_cast<size_t>(prec) : sLen;
-                           width > 0 && static_cast<int>(len) < width) {
-                            Integer pad = width - static_cast<int>(len);
-                            if(flag == '-') {
-                                result.append(sdata, len);
-                                result.append(pad, ' ');
-                            } else {
-                                result.append(pad, ' ');
-                                result.append(sdata, len);
-                            }
+                    if(size_t len = prec >= 0 && static_cast<size_t>(prec) < sLen ? static_cast<size_t>(prec) : sLen;
+                       width > 0 && static_cast<int>(len) < width) {
+                        Integer pad = width - static_cast<int>(len);
+                        if(flag == '-') {
+                            result.append(sdata, len);
+                            result.append(pad, ' ');
                         } else {
+                            result.append(pad, ' ');
                             result.append(sdata, len);
                         }
+                    } else {
+                        result.append(sdata, len);
                     }
                     break;
                 }
@@ -216,59 +219,89 @@ namespace cial {
         return String(result.c_str(), static_cast<u32>(result.size()));
     }
 
+    // TJS2 tTJSCString::EscapeC 对齐：以 tjs_char（UTF-16 码元）为单位，
+    // 只转义控制字符、反斜线、单引号和双引号；非 ASCII 字符原样保留。
+    // 不能按 UTF-8 字节转义：KAG 把 storage.escape() 的结果拼进表达式再 eval，
+    // 逐字节 \xHH 还原后日文会变成拉丁码字，导致 SE 名找不到。
     String String::escapeBackSlash() const {
-        std::string ret;
-        ret.reserve(length() * 2); // 预分配，避免频繁扩容
+        const auto units = Common::toUtf16({ getData(), length() });
+        std::u16string ret;
+        ret.reserve(units.size() * 2);
 
-        auto appendHex = [&](const u8 c) {
-            char buf[5]; // \xHH\0
-            std::snprintf(buf, sizeof(buf), "\\x%02x", c);
-            ret += buf;
+        auto appendAscii = [&](const char *text) {
+            while(*text)
+                ret += static_cast<char16_t>(*text++);
+        };
+        auto appendHex = [&](char16_t unit) {
+            char buf[8]; // \xHH\0
+            std::snprintf(buf, sizeof(buf), "\\x%02x", static_cast<unsigned>(unit));
+            appendAscii(buf);
+        };
+        auto isHexDigit = [](char16_t unit) {
+            return (unit >= u'0' && unit <= u'9') || (unit >= u'a' && unit <= u'f') || (unit >= u'A' && unit <= u'F');
         };
 
-        for(u32 i = 0; i < length(); ++i) {
-            switch(char c = getData()[i]) {
-                case '\a':
-                    ret += "\\a";
-                    break;
-                case '\b':
-                    ret += "\\b";
-                    break;
-                case '\f':
-                    ret += "\\f";
-                    break;
-                case '\n':
-                    ret += "\\n";
-                    break;
-                case '\r':
-                    ret += "\\r";
-                    break;
-                case '\t':
-                    ret += "\\t";
-                    break;
-                case '\v':
-                    ret += "\\v";
-                    break;
-                case '\\':
-                    ret += "\\\\";
-                    break;
-                case '\'':
-                    ret += "\\'";
-                    break;
-                case '\"':
-                    ret += "\\\"";
-                    break;
+        bool hexflag = false;
+        for(const char16_t unit : units) {
+            switch(unit) {
+                case 0x07:
+                    appendAscii("\\a");
+                    hexflag = false;
+                    continue;
+                case 0x08:
+                    appendAscii("\\b");
+                    hexflag = false;
+                    continue;
+                case 0x0c:
+                    appendAscii("\\f");
+                    hexflag = false;
+                    continue;
+                case 0x0a:
+                    appendAscii("\\n");
+                    hexflag = false;
+                    continue;
+                case 0x0d:
+                    appendAscii("\\r");
+                    hexflag = false;
+                    continue;
+                case 0x09:
+                    appendAscii("\\t");
+                    hexflag = false;
+                    continue;
+                case 0x0b:
+                    appendAscii("\\v");
+                    hexflag = false;
+                    continue;
+                case u'\\':
+                    appendAscii("\\\\");
+                    hexflag = false;
+                    continue;
+                case u'\'':
+                    appendAscii("\\'");
+                    hexflag = false;
+                    continue;
+                case u'"':
+                    appendAscii("\\\"");
+                    hexflag = false;
+                    continue;
                 default:
-                    if(c < 0x20 || c > 0x7E) {
-                        appendHex(c); // 控制字符或不可打印字符
-                    } else {
-                        ret += c; // 普通字符直接添加
+                    // 紧跟在 \xHH 后的十六进制字符会被词法器并入转义，
+                    // 必须继续转义；TJS2 使用同样的 hexflag 处理。
+                    if(hexflag && isHexDigit(unit)) {
+                        appendHex(unit);
+                        continue;
                     }
-                    break;
+                    if(unit < 0x20) {
+                        appendHex(unit);
+                        hexflag = true;
+                    } else {
+                        ret += unit;
+                        hexflag = false;
+                    }
+                    continue;
             }
         }
-
-        return String(ret.c_str(), static_cast<u32>(ret.size()));
+        return String{ Common::fromUtf16(ret) };
     }
 
     void String::append(const String &str) { *this = concat(*this, str); }

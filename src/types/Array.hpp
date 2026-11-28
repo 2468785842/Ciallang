@@ -16,6 +16,7 @@ namespace cial {
     public:
         Vec<Value> elements{};
         Runtime *rt{};
+        bool isClassObject = false;
 
         explicit Array() = delete;
 
@@ -32,6 +33,11 @@ namespace cial {
         void call(vm::VMState &vmState, u32 ret, size_t argCount) override;
 
         void markChildren() noexcept override {
+            for(auto &[name, value] : _props) {
+                if(value.isObject())
+                    if(auto *object = value.asObject().unwrap())
+                        object->marked();
+            }
             for(auto &v : elements) {
                 if(v.isObject()) {
                     if(auto *h = v.asObject().unwrap()) {
@@ -50,6 +56,9 @@ namespace cial {
         [[nodiscard]] bool delProp(Atom a) override;
 
         [[nodiscard]] bool isCountAtom(Atom a) const;
+
+    private:
+        Map<Atom, Value> _props;
     };
 
 } // namespace cial
