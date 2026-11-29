@@ -1,0 +1,19 @@
+// delete dict[expr] 的成员名要先按 TJS2 规则转成字符串再删除。
+// KAG 用图层对象作 allActions 的键，删除路径曾直接 asString 抛
+// "Invalid type get as String"。
+Scripts.execStorage("../assert.tjs");
+
+var dict = % [];
+var key = % [name:"object-key"];
+dict[key] = 5;
+assertTrue(dict[key] == 5, "object key dictionary read");
+assertTrue(delete dict[key], "delete returns true for existing dynamic key");
+assertTrue(dict[key] === void, "dynamic delete removes entry");
+assertTrue(!delete dict[key], "second delete returns false");
+
+var other = % [];
+other["string-key"] = 1;
+assertTrue(delete other["string-key"], "string dynamic key delete");
+assertTrue(other["string-key"] === void, "string key removed");
+
+finishTests();

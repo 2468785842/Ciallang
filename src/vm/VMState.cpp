@@ -21,6 +21,7 @@
 #include "../gen/IRGenerator.hpp"
 #include "../gen/Instruction.hpp"
 #include "DebugHook.hpp"
+#include "DebugTrace.hpp"
 #include "VMDebug.hpp"
 #include "common/Defer.hpp"
 #include "common/UTF16.hpp"
@@ -208,7 +209,40 @@ namespace cial::vm {
         return globalHas(atom);
     }
 
-    Value VMState::getThis(const Atom atom) const {
+    namespace {
+        // 沿脚本类 extends 链查类对象上的静态成员（TJS2 的类作用域语义）。
+        // KAG 把 SHOW/CLEAR/BOTH 这些常量挂在 KAGEnvImage 类对象上，派生
+        // 类方法里的裸名要按基类静态成员解析，否则读到 void（真实语料
+        // disp = SHOW 会以 void 传给属性 setter）。
+        bool classStaticInBases(VMState &state, ClassObject *klass, const Atom atom, Value &out) {
+            std::unordered_set<const ClassMeta *> visited;
+            auto find = [&](auto &self, ClassObject *current) -> bool {
+                if(current == nullptr || current->meta == nullptr || !visited.insert(current->meta).second)
+                    return false;
+                if(current->hasProp(atom)) {
+                    out = current->getProp(atom);
+                    return true;
+                }
+                const auto &extends = current->meta->extends;
+                for(size_t i = extends.size(); i-- > 0;) {
+                    const Atom parent = extends[i];
+                    if(!state.globalHas(parent))
+                        continue;
+                    const Value base = state.resolveGlobalBase(parent, state.curFrame() ? state.getPC() : 0);
+                    if(!base.isObject() || base.isNull())
+                        continue;
+                    if(auto *parentClass = dynamic_cast<ClassObject *>(base.requireObject())) {
+                        if(self(self, parentClass))
+                            return true;
+                    }
+                }
+                return false;
+            };
+            return find(find, klass);
+        }
+    } // namespace
+
+    Value VMState::getThis(const Atom atom) {
         // current thisObj（thisData 为帧创建时缓存的 DataObject*）
         if(_curFrame->thisObj.isObject() && !_curFrame->thisObj.isNull()) {
             auto *receiver = _curFrame->thisObj.asObject().unwrap();
@@ -220,8 +254,15 @@ namespace cial::vm {
             // 把覆写挂到类上，实例方法内的裸名调用（`redrawFrame(true)`）
             // 必须能读到它。TJS2 的实例成员查找同样沿类链进行。
             if(auto *data = _curFrame->thisData; data && data->klass()) {
-                if(auto *klass = data->klass(); klass->hasProp(atom))
+                auto *klass = data->klass();
+                if(klass->hasProp(atom))
                     return klass->getProp(atom);
+                // 类静态成员沿脚本基类链解析：KAG 在 KAGEnvImage 类对象上挂
+                // SHOW/CLEAR/BOTH 等常量（KAGEnvImage.SHOW = 4），派生类方法里
+                // 的裸名（disp = SHOW）在 TJS2 按基类静态成员解析。
+                Value inherited;
+                if(classStaticInBases(*this, klass, atom, inherited))
+                    return inherited;
             }
         }
 
@@ -559,6 +600,15 @@ namespace cial::vm {
                     }
                 }
                 if(!resolved) {
+                    // 类静态成员沿基类链解析（同上 getThis 的说明）：
+                    // Derived.CONST 与派生类方法里的裸名同语义。
+                    Value inherited;
+                    if(classStaticInBases(vmState, klass, atom, inherited)) {
+                        tmp = inherited;
+                        resolved = true;
+                    }
+                }
+                if(!resolved) {
                     // 原生基类成员（Layer.setPos/Layer.type 等）只存在于实例的
                     // native facet，见 superNativeTarget 的说明。
                     Object *nativeBase = superNativeTarget(vmState, cur, klass);
@@ -818,21 +868,38 @@ namespace cial::vm {
                     // 直接构造 DataObject 挂 message 槽位,不执行 TJS 构造器
                     _pending = PendingCF::Throw;
                     recordFault(cur->chunk, instructionPc);
-                    if(traceDispatchEnabled()) {
+                    if(traceDispatchEnabled())
                         std::fprintf(stderr, "[cial-trace] caught native exception: %s\n  trace:%s\n", e.what(),
                                      formatFaultTrace(fault()).toStdStr().c_str());
-                        // 出错时把当前脚本函数全部局部变量/实参打印出来，直接定位
-                        // 哪个变量是对象、哪个是数值，避免只看到 (object) 猜表达式。
-                        if(cur->funcMeta && std::strstr(e.what(), "unsupported operand")) {
-                            std::fprintf(stderr, "[cial-trace] locals:");
-                            for(const auto &local : cur->funcMeta->localVars) {
-                                const auto regIndex = local.reg.index();
-                                if(regIndex >= cur->chunk->getRegCount())
-                                    continue;
-                                std::fprintf(stderr, " %s=%s", atomText(rt, local.identifier).c_str(),
-                                             valueSummary(rt, regs[regIndex]).c_str());
+                    // 出错时把调用栈各帧的局部变量/实参打印出来，直接定位哪个
+                    // 变量是对象、哪个是数值。CIAL_TRACE_MEMBER/CALL 开启即可，
+                    // 无需全量 dispatch 追踪（真实游戏下开销可接受）。
+                    if((traceDispatchEnabled() || debug_trace::enabled("CIAL_TRACE_MEMBER") ||
+                        debug_trace::enabled("CIAL_TRACE_CALL")) &&
+                       (std::strstr(e.what(), "unsupported operand") || std::strstr(e.what(), "not indexable") ||
+                        std::strstr(e.what(), "dprop obj is not object") ||
+                        std::strstr(e.what(), "Invalid type get as") || std::strstr(e.what(), "dispatch failed"))) {
+                        for(size_t frameIndex = _stackTop; frameIndex > 0; --frameIndex) {
+                            const CallFrame &frame = _callStack[frameIndex - 1];
+                            std::string functionName;
+                            if(frame.funcMeta) {
+                                functionName = atomText(rt, frame.funcMeta->name);
+                                if(functionName.empty())
+                                    functionName = "<anonymous>";
+                            } else {
+                                functionName = frame.exceptionBoundary ? "<native boundary>" : "<script>";
                             }
-                            std::fprintf(stderr, "\n");
+                            std::fprintf(stderr, "[cial-error] frame %zu %s\n", frameIndex, functionName.c_str());
+                            if(!frame.funcMeta || frame.chunk == nullptr)
+                                continue;
+                            for(const auto &local : frame.funcMeta->localVars) {
+                                const auto regIndex = local.reg.index();
+                                if(regIndex >= frame.chunk->getRegCount())
+                                    continue;
+                                std::fprintf(stderr, "[cial-error]   %s %%u%d = %s\n",
+                                             atomText(rt, local.identifier).c_str(), static_cast<unsigned>(regIndex),
+                                             valueSummary(rt, frame.getReg(regIndex)).c_str());
+                            }
                         }
                     }
                     const Atom excAtom = rt.atomTable.intern("Exception"_str);
@@ -1410,6 +1477,9 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         const Atom a{ atom };
         const Value &srcVal = regs[r1];
+        if(debug_trace::member(atomText(rt, a)))
+            std::fprintf(stderr, "[cial-member] set global.%s = %s\n", atomText(rt, a).c_str(),
+                         valueSummary(rt, srcVal).c_str());
         if(const Value *slot = cachedGlobal(a); slot && slot->isIntegerFast() && srcVal.isIntegerFast()) {
             const_cast<Value *>(slot)->asIntegerStore(srcVal.asIntegerUnsafe());
             return DispatchRet::Continue;
@@ -1460,6 +1530,10 @@ namespace cial::vm {
         const Atom atom{ read<u32>(ip, pc) };
         const u16 dst = read<u16>(ip, pc);
         loadGlobal(atom, regs[dst], pc);
+        if(debug_trace::member(atomText(rt, atom))) {
+            std::fprintf(stderr, "[cial-member] get global.%s -> %s\n", atomText(rt, atom).c_str(),
+                         valueSummary(rt, regs[dst]).c_str());
+        }
         return DispatchRet::Continue;
     }
 
@@ -1473,6 +1547,10 @@ namespace cial::vm {
         }
         Value srcVal = getThis({ atom });
         propObjectGet(*this, srcVal, srcVal, pc);
+        if(debug_trace::member(atomText(rt, Atom{ atom }))) {
+            std::fprintf(stderr, "[cial-member] get this.%s this=%s -> %s\n", atomText(rt, Atom{ atom }).c_str(),
+                         valueSummary(rt, cur->thisObj).c_str(), valueSummary(rt, srcVal).c_str());
+        }
         if(traceDispatchEnabled()) {
             const Atom a{ atom };
             std::fprintf(stderr, "[cial-trace] this-get %s this=%s -> %s\n", atomText(rt, a).c_str(),
@@ -1503,6 +1581,10 @@ namespace cial::vm {
         }
 
         setThis(a, srcVal);
+        if(debug_trace::member(atomText(rt, a))) {
+            std::fprintf(stderr, "[cial-member] set this.%s this=%s = %s\n", atomText(rt, a).c_str(),
+                         valueSummary(rt, cur->thisObj).c_str(), valueSummary(rt, srcVal).c_str());
+        }
         return DispatchRet::Continue;
     }
 
@@ -2115,6 +2197,26 @@ namespace cial::vm {
         return true;
     }
 
+    namespace {
+        // 临时诊断：CIAL_DUMP_FUNC_SOURCE 匹配源码名时，首次进入函数打印其
+        // 字节码与局部变量寄存器映射，用于定位“隐式 void 返回读到陈旧寄存器”
+        // 这类只有真实语料才触发的编译/寄存器问题。
+        void dumpFunctionChunk(const Runtime &rt, const FuncMeta *meta) {
+            static const char *filter = std::getenv("CIAL_DUMP_FUNC_SOURCE");
+            static std::unordered_set<const FuncMeta *> dumped;
+            if(filter == nullptr || *filter == '\0' || meta == nullptr || meta->chunk == nullptr)
+                return;
+            const auto &source = meta->chunk->sourceName();
+            if(source.find(filter) == std::string::npos || !dumped.insert(meta).second)
+                return;
+            std::string locals;
+            for(const auto &local : meta->localVars)
+                locals += " " + atomText(rt, local.identifier) + "%" + std::to_string(local.reg.index());
+            std::fprintf(stderr, "[cial-dump] %s argc=%u locals:%s\n%s\n", source.c_str(),
+                         static_cast<unsigned>(meta->arity), locals.c_str(), meta->chunk->dumpInstructions().getData());
+        }
+    } // namespace
+
     DispatchRet VMState::invokeCallV(CallFrame *cur, Value *regs, const u16 dst, const u16 func, const u16 *argRegs,
                                      const u64 argc, const u64 pc, const Value *receiver) {
         // MarkSuperCall 标记只对紧随其后的调用生效；先取快照再复位，避免泄漏。
@@ -2164,6 +2266,18 @@ namespace cial::vm {
             if(callee && callee->typeId() == TypeId::Function) {
                 auto *fn = static_cast<Function *>(callee);
                 const FuncMeta *meta = fn->meta;
+                if(debug_trace::call(atomText(rt, meta->name))) {
+                    std::string args;
+                    for(u64 i = 0; i < argc && i < 6; ++i) {
+                        if(i != 0)
+                            args += ", ";
+                        args += valueSummary(rt, regs[argRegs[i]]);
+                    }
+                    std::fprintf(stderr, "[cial-call] %s argc=%zu receiver=%s args=[%s]\n",
+                                 atomText(rt, meta->name).c_str(), static_cast<size_t>(argc),
+                                 valueSummary(rt, receiver && receiver->isObject() ? *receiver : cur->thisObj).c_str(),
+                                 args.c_str());
+                }
                 const u32 arity = meta->arity;
                 const u32 argc32 = static_cast<u32>(argc);
                 const bool needTail = argc32 > arity || meta->hasCollapse;
@@ -2187,6 +2301,7 @@ namespace cial::vm {
 
                 // 直写布局：%0 = 新分配基址，窗口整体在调用者上方（无槽位别名）
                 allocCallFrame(fn->meta, dst, needTail ? argc : 0, /*argWindowDirect=*/true);
+                dumpFunctionChunk(rt, fn->meta);
                 CallFrame *nf = curFrame();
                 nf->actualArgc = argc32;
                 Value *w = nf->regs();
@@ -2262,8 +2377,28 @@ namespace cial::vm {
         // 虚 call 旧路径（压帧约定：池顶实参区与被调 %0.. 重合），主循环重取新帧。
         // 成员读取未命中返回 void 是 TJS2 的正常语义（脚本用 typeof 探测），
         // 直接调用 void 应按脚本异常报告，而不是裸 requireObject 触发 C++ TypeError。
-        if(!funcVal.isObject() || funcVal.isNull())
+        if(!funcVal.isObject() || funcVal.isNull()) {
+            // 被调者为 void/null：直接打印真实的调用点（取调用指令起的行号，
+            // 而不是帧 pc 的旧值）与当前帧局部变量，便于在真实游戏里定位
+            // “哪个成员读成了 void 又被调用”。
+            if(auto ipc = cur->chunk->instructionBefore(pc)) {
+                if(auto loc = cur->chunk->lineAtBc(*ipc)) {
+                    std::fprintf(stderr, "[cial-call] void call target at %s:%d:%d in %s\n",
+                                 cur->chunk->sourceName().c_str(), loc->start().line + 1, loc->start().column + 1,
+                                 cur->funcMeta ? atomText(rt, cur->funcMeta->name).c_str() : "<script>");
+                }
+            }
+            if(cur->funcMeta) {
+                for(const auto &local : cur->funcMeta->localVars) {
+                    const auto regIndex = local.reg.index();
+                    if(regIndex >= cur->chunk->getRegCount())
+                        continue;
+                    std::fprintf(stderr, "[cial-call]   local %s = %s\n", atomText(rt, local.identifier).c_str(),
+                                 valueSummary(rt, regs[regIndex]).c_str());
+                }
+            }
             throw std::runtime_error("call target is not callable: " + std::string(funcVal.name()));
+        }
         for(u64 i = 0; i < argc; ++i)
             push(regs[argRegs[i]]);
         cur->pc = pc;
@@ -2469,6 +2604,9 @@ namespace cial::vm {
         }
         const String &name = *regs[r2].asString().unwrap();
         propGetMember(*this, cur, val, rt.atomTable.intern(name), regs[r3], pc);
+        if(debug_trace::member(name.toStdStr()))
+            std::fprintf(stderr, "[cial-member] get prop.%s obj=%s -> %s\n", name.toStdStr().c_str(),
+                         valueSummary(rt, val).c_str(), valueSummary(rt, regs[r3]).c_str());
         return DispatchRet::Continue;
     }
 
@@ -2509,6 +2647,9 @@ namespace cial::vm {
         else
             regs[receiver] = Value{};
         propGetMember(*this, cur, value, atom, regs[dst], pc);
+        if(debug_trace::member(atomText(rt, atom)))
+            std::fprintf(stderr, "[cial-member] get method.%s obj=%s -> %s\n", atomText(rt, atom).c_str(),
+                         valueSummary(rt, value).c_str(), valueSummary(rt, regs[dst]).c_str());
         return DispatchRet::Continue;
     }
 
@@ -2517,6 +2658,10 @@ namespace cial::vm {
         const u32 atomV = read<u32>(ip, pc); // 成员名 Atom
         const u16 r3 = read<u16>(ip, pc); // dst
         propGetMember(*this, cur, regs[r1], Atom{ atomV }, regs[r3], pc);
+        if(debug_trace::member(atomText(rt, Atom{ atomV }))) {
+            std::fprintf(stderr, "[cial-member] get member.%s obj=%s -> %s\n", atomText(rt, Atom{ atomV }).c_str(),
+                         valueSummary(rt, regs[r1]).c_str(), valueSummary(rt, regs[r3]).c_str());
+        }
         if(traceDispatchEnabled()) {
             const Atom a{ atomV };
             std::fprintf(stderr, "[cial-trace] member-get %s obj=%s -> %s\n", atomText(rt, a).c_str(),
@@ -2556,6 +2701,9 @@ namespace cial::vm {
                 throw r.getErr();
         }
         const String &name = *regs[r2].asString().unwrap();
+        if(debug_trace::member(name.toStdStr()))
+            std::fprintf(stderr, "[cial-member] set prop.%s obj=%s = %s\n", name.toStdStr().c_str(),
+                         valueSummary(rt, objVal).c_str(), valueSummary(rt, regs[r3]).c_str());
         if(propSetMember(*this, objVal, rt.atomTable.intern(name), regs[r3], pc)) {
             cur->pc = pc;
             return DispatchRet::Call;
@@ -2568,6 +2716,9 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc); // obj
         const u32 atomV = read<u32>(ip, pc); // 成员名 Atom
         const u16 r3 = read<u16>(ip, pc); // src
+        if(debug_trace::member(atomText(rt, Atom{ atomV })))
+            std::fprintf(stderr, "[cial-member] set member.%s obj=%s = %s\n", atomText(rt, Atom{ atomV }).c_str(),
+                         valueSummary(rt, regs[r1]).c_str(), valueSummary(rt, regs[r3]).c_str());
         if(propSetMember(*this, regs[r1], Atom{ atomV }, regs[r3], pc)) {
             cur->pc = pc;
             return DispatchRet::Call;
@@ -2631,8 +2782,19 @@ namespace cial::vm {
             regs[r3] = Value{ Integer{ false } };
             return DispatchRet::Continue;
         }
-        const String &name = *regs[r2].asString().unwrap();
-        regs[r3] = Value{ Integer{ objVal.requireObject()->delProp(rt.atomTable.intern(name)) } };
+        // 动态成员名与 g_prop/d_prop 一致：键先转字符串再 intern。
+        // KAG 的 `delete allActions[target]` 用图层对象作字典键，读取路径
+        // 已在 GetIndex/GProp 做转换，删除路径曾直接 asString 抛
+        // "Invalid type get as String"。
+        Value key = regs[r2];
+        if(key.isVoid()) {
+            regs[r3] = Value{ Integer{ false } };
+            return DispatchRet::Continue;
+        }
+        if(const auto converted = key.toString(); converted.isFailed())
+            throw converted.getErr();
+        const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
+        regs[r3] = Value{ Integer{ objVal.requireObject()->delProp(atom) } };
         return DispatchRet::Continue;
     }
 

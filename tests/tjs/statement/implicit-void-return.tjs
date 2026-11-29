@@ -1,0 +1,39 @@
+// 尾部 if/else 分支里的 return 不能顶替隐式 void 返回：
+// 旧实现只检查“最后一条指令是 Ret”就认为函数已补返回，条件不成立落到 chunk 末尾时
+// 没有 Ret 回写，调用者目标寄存器保留寄存器池里的陈旧值。
+// 真实语料：psdlayer.tjs getPropInfo 缺名分支返回 void，setPropName 却读到 Integer 1。
+Scripts.execStorage("../assert.tjs");
+
+function lastBranchReturns(flag) {
+    var table = % [];
+    if(flag) {
+        return table["missing"];
+    }
+}
+
+assertTrue(typeof lastBranchReturns(false) == "void", "conditional fallthrough must return void");
+
+function nestedBranchReturns(flag) {
+    var table = % [];
+    if(flag) {
+        return 1;
+    } else if(flag == false) {
+        var value = table["missing"];
+        if(value !== void) {
+            return value;
+        }
+    }
+}
+
+assertTrue(typeof nestedBranchReturns(false) == "void", "nested conditional fallthrough must return void");
+
+// 同一函数内先制造整数临时值，再由条件返回函数写回 void 结果。
+function dirtyThenVoid(flag) {
+    var scratch = 1000;
+    var result = lastBranchReturns(flag);
+    return typeof result;
+}
+
+assertTrue(dirtyThenVoid(false) == "void", "void result must overwrite stale caller register");
+
+finishTests();

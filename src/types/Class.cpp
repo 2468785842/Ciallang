@@ -12,10 +12,12 @@
 
 #include "Class.hpp"
 
+#include <cstdio>
 #include <fmt/format.h>
 #include <unordered_set>
 
 #include "Property.hpp"
+#include "vm/DebugTrace.hpp"
 #include "vm/VM.hpp"
 #include "vm/VMState.hpp"
 
@@ -214,6 +216,13 @@ namespace cial {
 
         if(!meta)
             throw std::runtime_error("The current class cannot be initialized.");
+
+        if(debug_trace::enabled("CIAL_TRACE_CALL")) {
+            std::string className;
+            if(const auto *entry = vmState.rt.atomTable.get(meta->className); entry && entry->str)
+                className = entry->str->toStdStr();
+            std::fprintf(stderr, "[cial-call] new %s argc=%zu\n", className.c_str(), argCount);
+        }
 
         if(!meta->constructor) {
             // 注意：无构造器类的 new 在原版 TJS2 为未定义行为（无规范语义）。

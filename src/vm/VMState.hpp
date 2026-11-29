@@ -97,7 +97,7 @@ namespace cial::vm {
         // 只解引用一层，避免 getter 自我替换槽位时无限递归。
         [[nodiscard]] Value resolveGlobalBase(Atom atom, u64 resumePc);
         [[nodiscard]] bool hasThis(Atom atom) const;
-        [[nodiscard]] Value getThis(Atom atom) const;
+        [[nodiscard]] Value getThis(Atom atom);
         void setThis(Atom atom, const Value &v) const;
         [[nodiscard]] Value getUpVal(Atom atom) const;
 

@@ -1620,11 +1620,12 @@ namespace cial::inter {
                     return; // 函数体生成失败(错误已记录在 _r),调用方以 nullptr 处理
                 }
 
-                // the last patch one ret
-                if(auto &instVec = funChunk->getInstVec();
-                   instVec.empty() || instVec.back()->opcode() != TacOpCode::Ret) {
-                    gen.patchVoidRet(*funChunk);
-                }
+                // 末尾必须是 void 返回：函数体最后一个 if/else 分支里的
+                // `return x` 会让指令序列最后一条恰好是 Ret，但条件不成立时仍会
+                // 落到 chunk 末尾。只按“最后一条是 Ret”判断会漏补隐式返回，运行期
+                // 走到末尾时无 Ret 回写，调用者目标寄存器保留池内陈旧值
+                // （真实语料：getPropInfo 缺名分支返回 void，调用者却读到 Integer 1）。
+                gen.patchVoidRet(*funChunk);
 
                 auto *chunk = _rt.createCompilationObject<vm::Chunk>(std::move(*funChunk));
                 const size_t paramCount = node->constructor->parameters.size();
@@ -2260,10 +2261,9 @@ namespace cial::inter {
             return nullptr;
         }
 
-        // the last instruction is not ret, patch one ret
-        if(auto &instVec = funChunk->getInstVec(); instVec.empty() || instVec.back()->opcode() != TacOpCode::Ret) {
-            gen.patchVoidRet(*funChunk);
-        }
+        // 无条件补隐式 void 返回：最后一条恰好是 Ret 也可能只属于某个条件分支，
+        // 落空路径仍需 void 返回（详见类构造器同名修补处注释）。
+        gen.patchVoidRet(*funChunk);
 
         auto *chunk = _rt.createCompilationObject<vm::Chunk>(std::move(*funChunk));
         auto *funcMeta = _rt.createCompilationObject<FuncMeta>(static_cast<u32>(parameters.size()), chunk,

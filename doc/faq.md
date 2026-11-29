@@ -90,3 +90,18 @@ TJSCompiler 的旧入口曾使用固定脚本路径；`d8044c3` 已提交 `TJSCo
 深图遍历不消耗宿主线程栈；此前为此在 Windows 上给 `CiallangTests` 显式预留的
 16 MiB 链接栈预算已移除，2 万层深数组用例在默认栈通过。
 保留条目供追溯当时 Linux 1 MiB 栈溢出、8 MiB 通过的实测结论。
+
+## 真实游戏里如何定位与本机参考引擎的语义差异
+
+先用同一份解包游戏目录分别跑 Ciallang 后端和 TJS2 参考宿主，在脚本里加同样的
+`global.dm(...)` 打点，再 diff 两侧日志，而不是只看致命错误。Ciallang 侧可用以下
+环境变量定位数据差异（默认全部关闭，不改变正常行为）：
+
+- `CIAL_TRACE_MEMBER=name1,name2`：打印指定成员的 this/member/global 读写值与对象类型；
+- `CIAL_TRACE_CALL=name1,name2`：打印指定脚本函数调用参数（方法没有 FuncMeta 名，需改按调用点定位）；
+- `CIAL_DUMP_FUNC_SOURCE=xxx.tjs`：首次执行该源码里的函数时打印字节码与局部变量寄存器映射。
+
+开启上述任一开关后，原生异常会额外打印调用栈各帧局部变量，可直接看出
+“哪个变量是 void / 哪个成员读到空”。注意 KAG 的 `KAGEnvImage` 自己定义了 `dm()`
+成员方法，类内裸 `dm(...)` 会被该同名方法拦截且默认静默，插装要用 `global.dm(...)`。
+排查流程与隔离副本约定见 KrKr2 仓库的 `.agents/skills/krkr-game-debug/SKILL.md`。

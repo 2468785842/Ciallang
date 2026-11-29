@@ -20,12 +20,21 @@
 #include "common/Defer.hpp"
 #include "vm/CallFrame.hpp"
 #include "vm/Constant.hpp"
+#include "vm/DebugTrace.hpp"
 #include "vm/VM.hpp"
 #include "vm/VMState.hpp"
 
 namespace cial {
 
     void Function::call(vm::VMState &vmState, const u32 ret, const size_t argCount) {
+        if(meta) {
+            std::string name;
+            if(const auto *entry = vmState.rt.atomTable.get(meta->name); entry && entry->str)
+                name = entry->str->toStdStr();
+            if(debug_trace::call(name))
+                std::fprintf(stderr, "[cial-call] enter %s argc=%zu this=%s\n", name.c_str(), argCount,
+                             fmt::format("{}", vmState.curFrame()->thisObj).c_str());
+        }
         const auto cnt = meta->arity > argCount ? meta->arity - argCount : 0;
         if(cnt > 0)
             vmState.pushVoid(cnt);

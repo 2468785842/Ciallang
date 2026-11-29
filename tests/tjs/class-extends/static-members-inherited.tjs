@@ -1,0 +1,41 @@
+// 类对象上的静态成员（运行期 SomeClass.CONST = n 添加）必须沿脚本基类链
+// 对派生类方法里的裸名可见。KAG 依赖该语义：disp = SHOW 里的 SHOW 定义在
+// KAGEnvImage 类对象上，而赋值发生在 KAGEnvCharacter/ KAGEnvLayer 等方法中。
+Scripts.execStorage("../assert.tjs");
+
+class Base {
+    var value;
+    var stored;
+    function setShow() { value = SHOW; }
+    property target {
+        getter() { return stored; }
+        setter(v) { stored = v; }
+    }
+} Base.SHOW = 4;
+Base.BOTH = 1;
+
+class Derived extends Base {
+    function readShow() { return SHOW; }
+    function readMissing() { return NO_SUCH_STATIC; }
+    function applyShow() { target = SHOW; }
+}
+
+var d = new Derived();
+assertTrue(d.readShow() == 4, "derived method must resolve base class static member");
+assertTrue(typeof d.readMissing() == "void", "unknown name in derived method stays void");
+
+d.setShow();
+assertTrue(d.value == 4, "base class method assignment resolves base static member");
+
+d.applyShow();
+assertTrue(d.target == 4, "property setter receives inherited static value");
+
+class Mixin {
+} Mixin.ONLY = 7;
+class Multi extends Base, Mixin {
+    function readSibling() { return ONLY; }
+}
+var m = new Multi();
+assertTrue(m.readSibling() == 7, "multiple inheritance resolves static member from sibling base");
+
+finishTests();
