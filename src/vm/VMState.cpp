@@ -108,9 +108,16 @@ namespace cial::vm {
             return {};
         }
 
-        std::string valueSummary(const Value &value) {
-            if(value.isObject() && !value.isNull())
-                return fmt::format("Object(typeId={})", static_cast<int>(value.asObject().unwrap()->typeId()));
+        std::string valueSummary(const Runtime &rt, const Value &value) {
+            if(value.isObject() && !value.isNull()) {
+                auto *object = value.asObject().unwrap();
+                if(auto *data = dynamic_cast<DataObject *>(object)) {
+                    const auto *klass = data->klass();
+                    return fmt::format("DataObject(class={})",
+                                       klass && klass->meta ? atomText(rt, klass->meta->className) : std::string("?"));
+                }
+                return fmt::format("Object(typeId={})", static_cast<int>(object->typeId()));
+            }
             return fmt::format("{}", value);
         }
 
@@ -121,7 +128,7 @@ namespace cial::vm {
                 if(object->hasProp(messageAtom))
                     return fmt::format("{}", object->getProp(messageAtom));
             }
-            return valueSummary(value);
+            return valueSummary(rt, value);
         }
     } // namespace
 
@@ -811,9 +818,23 @@ namespace cial::vm {
                     // 直接构造 DataObject 挂 message 槽位,不执行 TJS 构造器
                     _pending = PendingCF::Throw;
                     recordFault(cur->chunk, instructionPc);
-                    if(traceDispatchEnabled())
+                    if(traceDispatchEnabled()) {
                         std::fprintf(stderr, "[cial-trace] caught native exception: %s\n  trace:%s\n", e.what(),
                                      formatFaultTrace(fault()).toStdStr().c_str());
+                        // 出错时把当前脚本函数全部局部变量/实参打印出来，直接定位
+                        // 哪个变量是对象、哪个是数值，避免只看到 (object) 猜表达式。
+                        if(cur->funcMeta && std::strstr(e.what(), "unsupported operand")) {
+                            std::fprintf(stderr, "[cial-trace] locals:");
+                            for(const auto &local : cur->funcMeta->localVars) {
+                                const auto regIndex = local.reg.index();
+                                if(regIndex >= cur->chunk->getRegCount())
+                                    continue;
+                                std::fprintf(stderr, " %s=%s", atomText(rt, local.identifier).c_str(),
+                                             valueSummary(rt, regs[regIndex]).c_str());
+                            }
+                            std::fprintf(stderr, "\n");
+                        }
+                    }
                     const Atom excAtom = rt.atomTable.intern("Exception"_str);
                     bool wrapped = false;
                     if(const Value *klassVal = context.global()->findPropRef(excAtom);
@@ -1249,26 +1270,47 @@ namespace cial::vm {
         }
         const String expr = *val.asString().unwrap();
 
-        // 表达式编译（失败抛脚本异常，与原版 EvalExpression 一致）
+        // 先按表达式编译；失败再按语句/程序编译。TJS2 的 e! 在结果被丢弃时
+        // 以“语句模式”编译（VM_EVAL result==NULL，不注入 return），KAG 的
+        // window.func 里 with (this) .clipleft=...; 这类语句依赖该行为。
         Common::SourceFile sourceFile{};
         sourceFile.setSourceName("<eval>");
         Common::Result r{};
         sourceFile.load(r, expr.toStdStr());
         if(r.isFailed())
-            throw std::runtime_error("cannot evaluate expression");
-        syntax::Parser parser{ sourceFile, context.pp() };
-        syntax::ExprNode *node = parser.parseExpression(r, true);
-        if(r.isFailed() || !node)
-            throw std::runtime_error("cannot evaluate expression");
-        inter::IRGenerator codeGen{ r, rt, sourceFile };
-        OptReg retReg{ inter::Register{ 0xFFFF } };
-        Opt<vm::Chunk> compiled = codeGen.parseAst(node, retReg);
-        if(r.isFailed() || !compiled || !retReg || compiled->getRegCount() == 0 || compiled->getInstVec().empty())
-            throw std::runtime_error("cannot evaluate expression");
-        // 表达式块以 Ret 收尾：返回值经 Ret 写回 tmp 帧槽位，嵌套 run 在本帧
-        // 弹出后即停（callValue 的帧契约——无 Ret 的块会由 run 的"代码到末尾"
-        // 路径自行弹帧，返回值无人回写）
-        compiled->emit<inter::Ret>(*retReg);
+            throw std::runtime_error(fmt::format("cannot evaluate expression: [{}]", expr.toStdStr()));
+        Opt<vm::Chunk> compiled;
+        bool needsResult = true;
+        {
+            syntax::Parser parser{ sourceFile, context.pp() };
+            syntax::ExprNode *node = parser.parseExpression(r, true);
+            if(!r.isFailed() && node) {
+                inter::IRGenerator codeGen{ r, rt, sourceFile };
+                OptReg retReg{ inter::Register{ 0xFFFF } };
+                compiled = codeGen.parseAst(node, retReg);
+                if(r.isFailed() || !compiled || !retReg || compiled->getRegCount() == 0 ||
+                   compiled->getInstVec().empty()) {
+                    compiled = {};
+                } else {
+                    // 表达式块以 Ret 收尾：返回值经 Ret 写回 tmp 帧槽位，嵌套 run
+                    // 在本帧弹出后即停。
+                    compiled->emit<inter::Ret>(*retReg);
+                }
+            }
+        }
+        if(!compiled) {
+            needsResult = false;
+            r = Common::Result{};
+            syntax::Parser parser{ sourceFile, context.pp() };
+            syntax::AstNode *program = parser.parse(r);
+            if(r.isFailed() || !program)
+                throw std::runtime_error(fmt::format("cannot evaluate expression: [{}]", expr.toStdStr()));
+            inter::IRGenerator codeGen{ r, rt, sourceFile };
+            OptReg noResult{};
+            compiled = codeGen.parseAst(program, noResult);
+            if(r.isFailed() || !compiled || compiled->getInstVec().empty())
+                throw std::runtime_error(fmt::format("cannot evaluate expression: [{}]", expr.toStdStr()));
+        }
         auto evalChunk = std::move(*compiled).toHeap(rt);
 
         constexpr u16 retSlot = 0;
@@ -1299,7 +1341,7 @@ namespace cial::vm {
         if(context.stackTop() == stackTop - 2)
             throw ScriptExceptionCarrier{ poolAt(tmpSp + excSlot) };
 
-        const Value ret = reg(retSlot);
+        const Value ret = needsResult ? reg(retSlot) : Value{};
         if(stackTop - 1 != context.stackTop())
             freeCallFrame();
         freeCallFrame();
@@ -1431,6 +1473,11 @@ namespace cial::vm {
         }
         Value srcVal = getThis({ atom });
         propObjectGet(*this, srcVal, srcVal, pc);
+        if(traceDispatchEnabled()) {
+            const Atom a{ atom };
+            std::fprintf(stderr, "[cial-trace] this-get %s this=%s -> %s\n", atomText(rt, a).c_str(),
+                         valueSummary(rt, cur->thisObj).c_str(), valueSummary(rt, srcVal).c_str());
+        }
         regs[r1] = srcVal;
         return DispatchRet::Continue;
     }
@@ -1510,7 +1557,36 @@ namespace cial::vm {
     }
 
     DISPATCH_RRR_INT(Add, +, add)
-    DISPATCH_RRR_INT(Sub, -, sub)
+    DISPATCH_OP_METHOD(Sub) {
+        const u16 r1 = read<u16>(ip, pc);
+        const u16 r2 = read<u16>(ip, pc);
+        const u16 r3 = read<u16>(ip, pc);
+        Value &a = regs[r1];
+        Value &b = regs[r2];
+        if(a.isIntegerFast() && b.isIntegerFast()) {
+            const Integer result = a.asIntegerUnsafe() - b.asIntegerUnsafe();
+            if(regs[r3].isIntegerFast())
+                regs[r3].asIntegerStore(result);
+            else
+                regs[r3] = Value{ result };
+            return DispatchRet::Continue;
+        }
+        auto result = a.sub(b);
+        if(result.isFailed() && traceDispatchEnabled()) {
+            std::fprintf(stderr, "[cial-trace] sub-fail r%%%u=%s - r%%%u=%s pc=%llu\n", static_cast<unsigned>(r1),
+                         valueSummary(rt, a).c_str(), static_cast<unsigned>(r2), valueSummary(rt, b).c_str(),
+                         static_cast<unsigned long long>(pc));
+            if(cur->funcMeta) {
+                for(const auto &local : cur->funcMeta->localVars) {
+                    if(local.reg.index() == r1 || local.reg.index() == r2)
+                        std::fprintf(stderr, "  local %s -> %%u\n", atomText(rt, local.identifier).c_str(),
+                                     static_cast<unsigned>(local.reg.index()));
+                }
+            }
+        }
+        regs[r3] = result.unwrap();
+        return DispatchRet::Continue;
+    }
     DISPATCH_RRR_INT(Mul, *, mul)
     DISPATCH_RRR(Div, (regs[r1].div(regs[r2]).unwrap()))
     DISPATCH_RRR(Idiv, (regs[r1].idiv(regs[r2]).unwrap()))
@@ -2072,13 +2148,13 @@ namespace cial::vm {
             for(u64 i = 0; i < argc && i < 4; ++i) {
                 if(i != 0)
                     args += ", ";
-                args += valueSummary(regs[argRegs[i]]);
+                args += valueSummary(rt, regs[argRegs[i]]);
             }
             if(argc > 4)
                 args += fmt::format(", ... ({} args)", argc);
             std::fprintf(stderr, "[cial-trace] dispatch kind=%s name=%s argc=%zu receiver=%s args=[%s]\n", kind,
                          name.c_str(), static_cast<size_t>(argc),
-                         valueSummary(receiver && receiver->isObject() ? *receiver : cur->thisObj).c_str(),
+                         valueSummary(rt, receiver && receiver->isObject() ? *receiver : cur->thisObj).c_str(),
                          args.c_str());
         }
         if(funcVal.isObject()) {
@@ -2441,7 +2517,10 @@ namespace cial::vm {
         const u32 atomV = read<u32>(ip, pc); // 成员名 Atom
         const u16 r3 = read<u16>(ip, pc); // dst
         propGetMember(*this, cur, regs[r1], Atom{ atomV }, regs[r3], pc);
-        if(rt.atomTable.get(Atom{ atomV })->str->toStdStr() == "diffOrigLoadImages") {
+        if(traceDispatchEnabled()) {
+            const Atom a{ atomV };
+            std::fprintf(stderr, "[cial-trace] member-get %s obj=%s -> %s\n", atomText(rt, a).c_str(),
+                         valueSummary(rt, regs[r1]).c_str(), valueSummary(rt, regs[r3]).c_str());
         }
         return DispatchRet::Continue;
     }

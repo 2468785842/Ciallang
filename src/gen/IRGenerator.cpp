@@ -1106,10 +1106,18 @@ namespace cial::inter {
                 return;
 
             if(const auto variable = resolveLocalVariable(identifier)) {
-                Register dst = variable->reg;
-                _chunk->emit<DLocal>(src, dst);
-                freeRegister(src);
-                optReg = dst;
+                // 局部变量赋值：写回局部槽后，表达式值必须是被赋的临时寄存器，
+                // 不能把局部变量自身的寄存器当成可释放的表达式值返回。否则
+                // for 的 step（i++, x += fw）或调用实参位置在消费表达式值后
+                // freeRegister 会释放 x 的局部槽，后续临时值复用该槽把 x 覆盖成
+                // 对象（真实游戏 GdiPlusFontApp.drawText 的 x-sx 即此）。
+                _chunk->emit<DLocal>(src, variable->reg);
+                if(optReg) {
+                    optReg = src; // 调用方需要值：临时寄存器归调用方持有
+                } else {
+                    freeRegister(src);
+                    optReg = {};
+                }
                 return;
             }
 

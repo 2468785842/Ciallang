@@ -1,0 +1,17 @@
+// 即时求值 e!：结果被丢弃时按语句模式编译（TJS2 VM_EVAL result==NULL）
+// KAG window.func 的 exp 依赖 with(...) 这类语句字符串。
+Scripts.execStorage("../../assert.tjs");
+
+var obj = %[ x: 0 ];
+(function(e) { e!; } incontextof obj)("with (this) .x=1;");
+assertTrue(((int)obj.x) == 1);
+
+// 结果需要时仍按表达式编译并返回值
+var value = "1+2"!;
+assertTrue(((int)value) == 3);
+
+// 语句模式可连续执行多条 with 语句（leading-dot 成员写）
+(function(e) { e!; } incontextof obj)("with (this) .x = 2; with (this) .x = 5;");
+assertTrue(((int)obj.x) == 5, "obj.x=" + obj.x);
+
+finishTests();

@@ -188,3 +188,20 @@ krkr2 替换验收以指定仓库为准，当前完成嵌入基础，不代表�
   不静默吞（cpp/core/base/ScriptMgnIntf.{h,cpp}）。
 - 回归：tests/tjs/exceptions/exception-diagnostics.tjs（message/trace/cause/file/line
   与操作数文案）、tests/tjs/native-function/eval/05.tjs（! 即时求值的 this 继承）。
+
+## 7. 赋值表达式与即时求值寄存器/语义修复（2026-11-29）
+
+- **局部变量赋值表达式的值不能再返回局部槽寄存器**。原先 x += fw 等
+  AssignExprNode 写回局部槽后把 variable->reg 当作“可释放的表达式值”返回，
+  for 的 step（i++, x += fw）或调用实参位置随后 freeRegister 会释放局部槽，
+  后续临时值复用该槽把变量覆盖成对象。真实游戏 MessageLayer.tjs 的
+  GdiPlusFontApp.drawText 中 x-sx 因此报 Object(typeId=3) - 8。
+  修复：表达式值使用被赋值的临时寄存器，语句上下文才释放；回归
+  tests/tjs/statement/assign-expression-register.tjs。
+- **即时求值 e! 的语句模式**：TJS2 VM_EVAL 在结果被丢弃时按语句编译
+  （不注入 return），KAG window.func 的 eval,pre,exp,with (this) .clipleft=...;
+  依赖该行为。Ciallang 原先只按表达式解析；现先尝试表达式，失败后按程序/语句
+  编译执行（结果 void）。真正需要值的形式仍返回表达式结果。
+  回归 tests/tjs/native-function/eval/06.tjs。
+- 调试：CIAL_TRACE_DISPATCH=1 增加 member-get/this-get/sub-fail/局部变量快照，
+  可直接看到出错操作数与脚本局部变量类型。

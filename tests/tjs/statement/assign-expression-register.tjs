@@ -1,0 +1,21 @@
+// 赋值表达式值不能把局部变量槽位当临时寄存器释放：
+// for 的 step（i++, x += fw）曾 free 掉 x 的槽位，后续临时值覆盖 x 成对象。
+Scripts.execStorage("../assert.tjs");
+
+function loopAssign() {
+    var x = 8, fw = 27, i;
+    for (i = 0; i < 1; i++, x += fw) {
+        // 空循环体
+    }
+    var dict = %[ a: 1 ];
+    return x - 8;
+}
+assertTrue(loopAssign() == 27, "loop step must not free x register");
+
+function assignValue() {
+    var y = 0;
+    return (y = 5) + 1;
+}
+assertTrue(assignValue() == 6, "assignment expression value");
+
+finishTests();
