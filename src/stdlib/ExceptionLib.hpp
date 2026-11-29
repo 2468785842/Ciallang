@@ -14,8 +14,13 @@ namespace cial::stdlib {
     inline void initExceptionClass(VM &vm) {
         vm.eval(R"(class Exception {
     var message;
-    function Exception(message = "Exception") {
+    var trace;
+    var cause;
+    var file;
+    var line;
+    function Exception(message = "Exception", trace = "") {
         this.message = message;
+        this.trace = trace;
     }
 }
 )"_str);

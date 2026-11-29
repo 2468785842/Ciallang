@@ -12,6 +12,10 @@
  */
 
 #include "VMState.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <unordered_set>
 
 #include "../gen/IRGenerator.hpp"
@@ -39,6 +43,87 @@ namespace cial {
 
 namespace cial::vm {
     VMState::VMState(Context &context) : rt(context.rt()), context(context), _globalObject(context.global()) {}
+
+    namespace {
+        // TJS2 Exception.trace：调用链快照的纯文本形式（不含 message）。
+        String formatFaultTrace(const VMState::FaultInfo &fault) {
+            std::string trace;
+            for(const auto &frame : fault.frames) {
+                trace += "\n  ";
+                trace += frame.function.empty() ? "<anonymous>" : frame.function;
+                if(!frame.source.empty()) {
+                    trace += " @ " + frame.source;
+                    if(frame.hasLocation && frame.line > 0)
+                        trace += ":" + std::to_string(frame.line);
+                }
+            }
+            // 故障行文本：只有 file:line 无法判断具体表达式，KAG 的致命错误
+            // 日志会把 trace 一并打印出来。
+            if(fault.snapshot) {
+                const auto &bytes = fault.snapshot->buffer();
+                const std::string_view text{ reinterpret_cast<const char *>(bytes.data()), bytes.size() };
+                size_t lineStart = 0;
+                bool found = true;
+                for(u32 line = 0; line < fault.line; ++line) {
+                    const auto nl = text.find('\n', lineStart);
+                    if(nl == std::string_view::npos) {
+                        found = false;
+                        break;
+                    }
+                    lineStart = nl + 1;
+                }
+                if(found) {
+                    auto lineEnd = text.find('\n', lineStart);
+                    if(lineEnd == std::string_view::npos)
+                        lineEnd = text.size();
+                    while(lineEnd > lineStart && (text[lineEnd - 1] == '\r' || text[lineEnd - 1] == ' '))
+                        --lineEnd;
+                    const u32 column =
+                        fault.column != 0 ? fault.column : (fault.frames.empty() ? 0 : fault.frames.front().column);
+                    const std::string lineText{ text.substr(lineStart, lineEnd - lineStart) };
+                    trace += "\n  source: " + fault.source + ":" + std::to_string(fault.line + 1) + ":" +
+                        std::to_string(column + 1) + ": " + lineText;
+                    trace += "\n          " + std::string(column, ' ') + "^";
+                }
+            }
+            if(!trace.empty())
+                trace.erase(0, 1);
+            return String{ trace };
+        }
+
+        // 可选 dispatch/回调追踪（环境变量 CIAL_TRACE_DISPATCH=1）：
+        // 默认关闭，开启后记录每次调用（kind/name/argc/receiver/参数摘要）
+        // 与被 catch 的异常栈。用于真实游戏里定位“哪个回调、什么参数”触发问题。
+        bool traceDispatchEnabled() {
+            static const bool enabled = [] {
+                const char *value = std::getenv("CIAL_TRACE_DISPATCH");
+                return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+            }();
+            return enabled;
+        }
+
+        std::string atomText(const Runtime &rt, const Atom atom) {
+            if(const auto *entry = rt.atomTable.get(atom); entry && entry->str)
+                return entry->str->toStdStr();
+            return {};
+        }
+
+        std::string valueSummary(const Value &value) {
+            if(value.isObject() && !value.isNull())
+                return fmt::format("Object(typeId={})", static_cast<int>(value.asObject().unwrap()->typeId()));
+            return fmt::format("{}", value);
+        }
+
+        std::string exceptionText(Runtime &rt, const Value &value) {
+            if(value.isObject() && !value.isNull()) {
+                auto *object = value.asObject().unwrap();
+                const Atom messageAtom = rt.atomTable.intern("message"_str);
+                if(object->hasProp(messageAtom))
+                    return fmt::format("{}", object->getProp(messageAtom));
+            }
+            return valueSummary(value);
+        }
+    } // namespace
 
     [[nodiscard]] bool VMState::globalHas(const Atom atom) const { return context.global()->hasProp(atom); }
 
@@ -303,6 +388,9 @@ namespace cial::vm {
             if(th->exValueReg != ThrowHandler::exValueRegNone)
                 regRef(th->exValueReg) = _exValue;
 
+            if(traceDispatchEnabled())
+                std::fprintf(stderr, "[cial-trace] caught script exception: %s\n  trace:%s\n",
+                             exceptionText(rt, _exValue).c_str(), formatFaultTrace(fault()).toStdStr().c_str());
             setPC(th->tryEnd);
             clearException();
             if(!cFrame->exceptionBoundary)
@@ -722,6 +810,10 @@ namespace cial::vm {
                     // 包装为 Exception 实例(语料 catch(e) 后访问 e.message):
                     // 直接构造 DataObject 挂 message 槽位,不执行 TJS 构造器
                     _pending = PendingCF::Throw;
+                    recordFault(cur->chunk, instructionPc);
+                    if(traceDispatchEnabled())
+                        std::fprintf(stderr, "[cial-trace] caught native exception: %s\n  trace:%s\n", e.what(),
+                                     formatFaultTrace(fault()).toStdStr().c_str());
                     const Atom excAtom = rt.atomTable.intern("Exception"_str);
                     bool wrapped = false;
                     if(const Value *klassVal = context.global()->findPropRef(excAtom);
@@ -729,6 +821,17 @@ namespace cial::vm {
                         if(auto *klass = dynamic_cast<ClassObject *>(klassVal->asObject().unwrap())) {
                             auto *obj = rt.create<DataObject>(this, klass).get();
                             obj->setProp(rt.atomTable.intern("message"_str), Value{ String{ e.what() } });
+                            // 统一暴露 message/trace/cause/file/line：cause 保留原始
+                            // 原生错误文本，file/line 指向抛出点（line 为 1 基）。
+                            obj->setProp(rt.atomTable.intern("cause"_str), Value{ String{ e.what() } });
+                            const auto &currentFault = fault();
+                            if(!currentFault.frames.empty() || currentFault.snapshot)
+                                obj->setProp(rt.atomTable.intern("trace"_str), Value{ formatFaultTrace(currentFault) });
+                            if(!currentFault.source.empty())
+                                obj->setProp(rt.atomTable.intern("file"_str), Value{ String{ currentFault.source } });
+                            if(currentFault.valid)
+                                obj->setProp(rt.atomTable.intern("line"_str),
+                                             Value{ Integer{ static_cast<i64>(currentFault.line) + 1 } });
                             _exValue = Value{ obj };
                             rt.addHandleVal(obj); // 根保护至 clearException
                             wrapped = true;
@@ -738,7 +841,6 @@ namespace cial::vm {
                         _exValue = Value{ String{ e.what() } };
                     }
                     // 故障位置作为元数据记录（顶层展示层渲染），message 保持纯文本
-                    recordFault(cur->chunk, instructionPc);
                     cur->pc = instructionPc;
                 }
 
@@ -786,6 +888,11 @@ namespace cial::vm {
     DispatchRet VMState::dispatch##op(CallFrame *cur, const Constant *constants, Value *regs, const u8 *ip, u64 &pc)
 
     DISPATCH_OP_METHOD(NOP) { return DispatchRet::Continue; }
+
+    DISPATCH_OP_METHOD(MarkSuperCall) {
+        _superCtorMark = true;
+        return DispatchRet::Continue;
+    }
 
     DISPATCH_OP_METHOD(Debugger) {
         if(_debugHook) {
@@ -1174,11 +1281,16 @@ namespace cial::vm {
         tmpChunk.toBytecode(); // 哨兵表必须显式落 bc 层（callValue 同款陷阱）
 
         cur->pc = pc;
+        // Eval 在调用者上下文执行：表达式里的 this 必须与调用帧相同
+        // （KAG 的 UI .func eval 用 this.partremove=... 依赖这一点）。
+        Value callerThis = cur->thisObj;
+        DataObject *callerThisData = cur->thisData;
         const size_t tmpSp = getRegPoolTop(); // tmp 帧 reg0 的池内位置（异常值落点 = tmpSp + excSlot）
         allocCallFrame(&tmpChunk);
         curFrame()->exceptionBoundary = true;
         makeClosure();
         allocCallFrame(evalChunk.get(), retSlot);
+        curFrame()->inheritThisObj(callerThis, callerThisData);
         makeClosure();
         const size_t stackTop = context.stackTop();
         run();
@@ -1929,7 +2041,46 @@ namespace cial::vm {
 
     DispatchRet VMState::invokeCallV(CallFrame *cur, Value *regs, const u16 dst, const u16 func, const u16 *argRegs,
                                      const u64 argc, const u64 pc, const Value *receiver) {
+        // MarkSuperCall 标记只对紧随其后的调用生效；先取快照再复位，避免泄漏。
+        const bool superCtorCall = _superCtorMark;
+        _superCtorMark = false;
+        _callIsSuperCtor = superCtorCall;
         const Value &funcVal = regs[func];
+        if(traceDispatchEnabled()) {
+            const char *kind = "value";
+            std::string name;
+            if(funcVal.isObject() && !funcVal.isNull()) {
+                auto *callee = funcVal.requireObject();
+                switch(callee->typeId()) {
+                    case TypeId::Function:
+                        kind = "script";
+                        name = atomText(rt, static_cast<Function *>(callee)->meta->name);
+                        break;
+                    case TypeId::NativeFunction:
+                        kind = "native";
+                        break;
+                    case TypeId::Class:
+                        kind = "class";
+                        name = atomText(rt, static_cast<ClassObject *>(callee)->meta->className);
+                        break;
+                    default:
+                        kind = "object";
+                        break;
+                }
+            }
+            std::string args;
+            for(u64 i = 0; i < argc && i < 4; ++i) {
+                if(i != 0)
+                    args += ", ";
+                args += valueSummary(regs[argRegs[i]]);
+            }
+            if(argc > 4)
+                args += fmt::format(", ... ({} args)", argc);
+            std::fprintf(stderr, "[cial-trace] dispatch kind=%s name=%s argc=%zu receiver=%s args=[%s]\n", kind,
+                         name.c_str(), static_cast<size_t>(argc),
+                         valueSummary(receiver && receiver->isObject() ? *receiver : cur->thisObj).c_str(),
+                         args.c_str());
+        }
         if(funcVal.isObject()) {
             auto *callee = funcVal.requireObject();
             // typeId 一次虚调用判型（替代 dynamic_cast）：Function 走直写压帧，

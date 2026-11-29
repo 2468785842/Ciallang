@@ -267,6 +267,7 @@ namespace cial::inter {
     DEF_AUTO_DUMP(NewRegExp, "new_regexp");
 
     // 其他
+    DEF_AUTO_DUMP(MarkSuperCall, "mark_super_call");
     DEF_AUTO_DUMP(ChgSign, "chg_sign");
     DEF_AUTO_DUMP(Throw, "throw");
     DEF_AUTO_DUMP(Debugger, "debugger");

@@ -114,7 +114,8 @@
     O(GMethodC) \
     O(CallMethodV) \
     O(BinaryImm) \
-    O(CompareTestImm)
+    O(CompareTestImm) \
+    O(MarkSuperCall)
 // clang-format on
 
 namespace cial::vm {

@@ -166,3 +166,25 @@ Dictionary 的 `typeof dict[key]` / `typeof dict.key` 按实例键槽判断存�
 krkr2 替换验收以指定仓库为准，当前完成嵌入基础，不代表可直接替换其 TJS2 核心。见[接入说明](krkr2-integration.md)。
 
 运行期诊断栈独立于脚本异常值和 `e.message`。宿主回调/存储执行的哨兵不消费首次故障位置，脚本 catch 消费诊断后，显式重抛按新的 throw 位置重新记录。getter 的同步重入通过哨兵转交异常，外层 catch 与后续语句仅恢复一次（`src/types/Property.hpp`、`src/vm/VMState.cpp`；`tests/cli/test_cli.py`）。
+
+## 6. 运行期诊断（2026-11-29）
+
+- **Debug 默认开启 Ret 调用点诊断**：CIAL_RET_DIAGNOSTICS 在非 Debug 仍可显式打开，
+  Debug 构建默认 =1（CMakeLists.txt）；无效 Ret 访问的错误消息带调用点文件/行。
+- **错误文案带实际类型/值**：Value::asString/asOctet/asInteger/asReal 输出
+  expected <类型>, got <实际值>；二元运算符统一输出
+  "unsupported operand types for <op>: <lhs> and <rhs>"，对象操作数带内部 TypeId
+  （可区分 Property/Function/NativeFacet 等，见 src/types/Value.cpp）。
+- **Exception 统一字段**：message / trace / cause / file / line
+  （src/stdlib/ExceptionLib.hpp）。VM 把原生异常包装成 Exception 时写入
+  cause（原始错误文本）、file、line（1 基）和 trace（调用链 + 出错行文本 +
+  列号 caret）；宿主桥接只补齐脚本未显式赋值的字段，不覆盖脚本值。
+- **可选 dispatch/回调追踪**：环境变量 CIAL_TRACE_DISPATCH=1 时，stderr 记录每次
+  调用（kind/name/argc/receiver/前 4 个参数摘要）以及被原生边界或脚本 catch 捕获的
+  异常消息和栈；默认关闭，不影响正常执行（src/vm/VMState.cpp）。
+- **krkr2 事件分发层**：TVP_CATCH_AND_SHOW_SCRIPT_EXCEPTION 统一通过
+  TVPLogScriptExceptionTrace 把事件名、message、TJS trace 写入 TVPAddLog，
+  Debug 下同时直出 stderr；即使 System.exceptionHandler 消费异常也至少记录一次，
+  不静默吞（cpp/core/base/ScriptMgnIntf.{h,cpp}）。
+- 回归：tests/tjs/exceptions/exception-diagnostics.tjs（message/trace/cause/file/line
+  与操作数文案）、tests/tjs/native-function/eval/05.tjs（! 即时求值的 this 继承）。

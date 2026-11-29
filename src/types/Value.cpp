@@ -14,6 +14,7 @@
 
 #include "Value.hpp"
 
+#include "Object.hpp"
 #include "Octet.hpp"
 #include "String.hpp"
 #include "TypeConverter.hpp"
@@ -59,11 +60,13 @@ namespace cial {
             case ValueType::Octet:
                 // TJS2 语义:octet 不参与算术(语料 test_variant 期望 octet 算术
                 // 被 catch 捕获),这里必须报错而非取首字节
-                return Ret<Integer>::err(ErrCode::InvalidCast, "Invalid type cast to Integer"_str);
+                return Ret<Integer>::err(ErrCode::InvalidCast,
+                                         String{ fmt::format("Invalid type cast to Integer (got {})", *this) });
             case ValueType::Object:
                 break;
         }
-        return Ret<Integer>::err(ErrCode::InvalidCast, "Invalid type cast to Integer"_str);
+        return Ret<Integer>::err(ErrCode::InvalidCast,
+                                 String{ fmt::format("Invalid type cast to Integer (got {})", *this) });
     }
 
     Ret<Real> Value::asReal() const noexcept {
@@ -80,23 +83,26 @@ namespace cial {
                 break;
             case ValueType::Octet:
                 // 同 asInteger:octet 不参与算术
-                return Ret<Real>::err(ErrCode::InvalidCast, "Invalid type cast to Real"_str);
+                return Ret<Real>::err(ErrCode::InvalidCast,
+                                      String{ fmt::format("Invalid type cast to Real (got {})", *this) });
         }
-        return Ret<Real>::err(ErrCode::InvalidCast, "Invalid type cast to Real"_str);
+        return Ret<Real>::err(ErrCode::InvalidCast, String{ fmt::format("Invalid type cast to Real (got {})", *this) });
     }
 
     Ret<String *> Value::asString() const noexcept {
         if(type() == ValueType::String) {
             return Ret<String *>::ok(isInlineString() ? const_cast<String *>(&_smallString) : _data.string->data);
         }
-        return Ret<String *>::err(ErrCode::TypeError, "Invalid type get as String"_str);
+        return Ret<String *>::err(ErrCode::TypeError,
+                                  String{ fmt::format("Invalid type get as String (got {})", *this) });
     }
 
     Ret<Octet *> Value::asOctet() const noexcept {
         if(type() == ValueType::Octet) {
             return Ret<Octet *>::ok(_data.octet->data);
         }
-        return Ret<Octet *>::err(ErrCode::TypeError, "Invalid type get as Octet"_str);
+        return Ret<Octet *>::err(ErrCode::TypeError,
+                                 String{ fmt::format("Invalid type get as Octet (got {})", *this) });
     }
 
 
@@ -264,6 +270,26 @@ namespace cial {
         return Ret<void>::ok();
     }
 
+    namespace {
+        // 二元运算错误路径：对象操作数区分具体内部类型（Property/Function/
+        // HostObject 等），否则消息里只有 (object) 无法定位。
+        String describeOperand(const Value &v) {
+            if(v.isObject() && !v.isNull()) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "Object(typeId=%d)", static_cast<int>(v.asObject().unwrap()->typeId()));
+                return String(buf);
+            }
+            return String{ fmt::format("{}", v) };
+        }
+
+        // 统一“原始操作数”文案：出错时立刻记录左右操作数的实际类型/值，
+        // 而不是只报一个无法定位的 TypeError。
+        String operandError(const char *op, const Value &lhs, const Value &rhs) {
+            return String{ fmt::format("unsupported operand types for `{}`: {} and {}", op, describeOperand(lhs),
+                                       describeOperand(rhs)) };
+        }
+    } // namespace
+
     Ret<Value> Value::add(const Value &value) const noexcept {
         // 整数快路径：避开字符串检查与类型转换往返
         if(isIntegerFast() && value.isIntegerFast())
@@ -284,19 +310,19 @@ namespace cial {
         if(this->isString() || value.isString()) {
             Value lhs = *this;
             if(auto lhsR = lhs.toString(); lhsR.isFailed())
-                return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
             Value rhs = value;
             if(auto rhsR = rhs.toString(); rhsR.isFailed())
-                return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
             auto s1 = lhs.asString();
             if(s1.isFailed())
-                return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
             auto s2 = rhs.asString();
             if(s2.isFailed())
-                return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
             return Ret<Value>::ok(Value{ String::concat(*s1.value(), *s2.value()) });
         }
@@ -311,11 +337,11 @@ namespace cial {
 
                 const auto lhs = this->asInteger();
                 if(lhs.isFailed())
-                    return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                    return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
                 const auto rhs = value.asInteger();
                 if(rhs.isFailed())
-                    return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+                    return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
                 return Ret<Value>::ok(Value{ lhs.value() + rhs.value() });
             }
@@ -335,11 +361,11 @@ namespace cial {
 
         const auto lhs = this->asReal();
         if(lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
         const auto rhs = value.asReal();
         if(rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `+`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("+", *this, value));
 
         return Ret<Value>::ok(Value{ lhs.value() + rhs.value() });
     }
@@ -357,10 +383,10 @@ namespace cial {
 
         const auto lhs = this->asReal();
         if(lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `-`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("-", *this, value));
         const auto rhs = value.asReal();
         if(rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `-`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("-", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() - rhs.value() });
     }
 
@@ -377,10 +403,10 @@ namespace cial {
 
         const auto lhs = this->asReal();
         if(lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `*`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("*", *this, value));
         const auto rhs = value.asReal();
         if(rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `*`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("*", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() * rhs.value() });
     }
 
@@ -388,7 +414,7 @@ namespace cial {
         const auto lhs = this->asReal();
         const auto rhs = value.asReal();
         if(rhs.isFailed() || lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `/`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("/", *this, value));
         if(rhs.value().value() == 0)
             return Ret<Value>::err(ErrCode::DivideByZero, "Divide by zero"_str);
         return Ret<Value>::ok(Value{ lhs.value() / rhs.value() });
@@ -398,7 +424,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(rhs.isFailed() || lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `\\`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("\\\\", *this, value));
         if(rhs.value() == 0)
             return Ret<Value>::err(ErrCode::DivideByZero, "Divide by zero"_str);
         return Ret<Value>::ok(Value{ lhs.value() / rhs.value() });
@@ -408,7 +434,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(rhs.isFailed() || lhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `%`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("%", *this, value));
         if(rhs.value() == 0)
             return Ret<Value>::err(ErrCode::DivideByZero, "Divide by zero"_str);
         return Ret<Value>::ok(Value{ lhs.value() % rhs.value() });
@@ -418,7 +444,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `^`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("^", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() ^ rhs.value() });
     }
 
@@ -426,7 +452,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `&`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("&", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() & rhs.value() });
     }
 
@@ -434,7 +460,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `|`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("|", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() | rhs.value() });
     }
 
@@ -442,7 +468,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for `<<`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError("<<", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() << rhs.value() });
     }
 
@@ -450,7 +476,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for >>`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError(">>", *this, value));
         return Ret<Value>::ok(Value{ lhs.value() >> rhs.value() });
     }
 
@@ -458,7 +484,7 @@ namespace cial {
         const auto lhs = this->asInteger();
         const auto rhs = value.asInteger();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<Value>::err(ErrCode::TypeError, "unsupported operand types for >>>`"_str);
+            return Ret<Value>::err(ErrCode::TypeError, operandError(">>>", *this, value));
         return Ret<Value>::ok(Value{ static_cast<Integer>(static_cast<UInteger>(lhs.value()) >> rhs.value()) });
     }
 
@@ -633,13 +659,13 @@ namespace cial {
             const auto lhs = this->asReal();
             const auto rhs = value.asReal();
             if(lhs.isFailed() || rhs.isFailed())
-                return Ret<bool>::err(ErrCode::TypeError, "unsupported operand types for `<`"_str);
+                return Ret<bool>::err(ErrCode::TypeError, operandError("<", *this, value));
             return Ret<bool>::ok(lhs.value() < rhs.value());
         }
         const auto lhs = this->asString();
         const auto rhs = value.asString();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<bool>::err(ErrCode::TypeError, "unsupported operand types for `<`"_str);
+            return Ret<bool>::err(ErrCode::TypeError, operandError("<", *this, value));
 
         return Ret<bool>::ok(Common::toUtf16({ lhs.value()->getData(), lhs.value()->length() }) <
                              Common::toUtf16({ rhs.value()->getData(), rhs.value()->length() }));
@@ -654,14 +680,14 @@ namespace cial {
             const auto lhs = this->asReal();
             const auto rhs = value.asReal();
             if(lhs.isFailed() || rhs.isFailed())
-                return Ret<bool>::err(ErrCode::TypeError, "unsupported operand types for `>`"_str);
+                return Ret<bool>::err(ErrCode::TypeError, operandError(">", *this, value));
             return Ret<bool>::ok(lhs.value() > rhs.value());
         }
 
         const auto lhs = this->asString();
         const auto rhs = value.asString();
         if(lhs.isFailed() || rhs.isFailed())
-            return Ret<bool>::err(ErrCode::TypeError, "unsupported operand types for `>`"_str);
+            return Ret<bool>::err(ErrCode::TypeError, operandError(">", *this, value));
 
         return Ret<bool>::ok(Common::toUtf16({ lhs.value()->getData(), lhs.value()->length() }) >
                              Common::toUtf16({ rhs.value()->getData(), rhs.value()->length() }));

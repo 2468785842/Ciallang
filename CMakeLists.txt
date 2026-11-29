@@ -182,6 +182,9 @@ add_library(Ciallang::Ciallang ALIAS Ciallang)
 option(CIAL_RET_DIAGNOSTICS "Diagnose invalid Ret access without aborting" OFF)
 if(CIAL_RET_DIAGNOSTICS)
     target_compile_definitions(Ciallang PUBLIC CIAL_RET_DIAGNOSTICS=1)
+else()
+    # Debug 构建默认携带调用点诊断，Release 保持零开销；需要时仍可显式开启。
+    target_compile_definitions(Ciallang PUBLIC $<$<CONFIG:Debug>:CIAL_RET_DIAGNOSTICS=1>)
 endif()
 target_compile_features(Ciallang PUBLIC cxx_std_20)
 set_target_properties(Ciallang PROPERTIES

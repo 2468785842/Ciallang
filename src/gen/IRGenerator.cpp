@@ -436,7 +436,10 @@ namespace cial::inter {
         }
 
         if(node->token.type() == syntax::TokenType::New) {
+            const bool wasInNewOperand = _inNewOperand;
+            _inNewOperand = true;
             node->rhs->generateBytecode(this, optReg);
+            _inNewOperand = wasInNewOperand;
             return;
         }
 
@@ -968,6 +971,18 @@ namespace cial::inter {
     void IRGenerator::generate(const syntax::ProcCallExprNode *node, OptReg &optReg) {
         auto dst = allocateRegister();
 
+        // super.<Name>(...)：给紧随调用的 MarkSuperCall，允许宿主把原生祖先类
+        // 构造器就地初始化到当前实例；new X(...) 的同类调用不是 super 构造。
+        bool superCtorCall = false;
+        if(!_inNewOperand) {
+            if(const auto *member = dynamic_cast<const syntax::BinaryExprNode *>(node->memberAccess);
+               member && member->token.type() == syntax::TokenType::Dot) {
+                if(const auto *base = dynamic_cast<const syntax::InternalIdentifierExprNode *>(member->lhs);
+                   base && base->token.type() == syntax::TokenType::Super)
+                    superCtorCall = true;
+            }
+        }
+
         // `...`：省略透传（旧版 argc=-1）——转发本帧实际实参
         const bool omitCall = std::any_of(node->arguments.begin(), node->arguments.end(), [](const auto *expr) {
             return dynamic_cast<const syntax::OmitArgExprNode *>(expr) != nullptr;
@@ -1004,6 +1019,8 @@ namespace cial::inter {
 
         if(omitCall) {
             freeRegister(memberReg);
+            if(superCtorCall)
+                _chunk->emit<MarkSuperCall>();
             _chunk->emitRaw<CallOmit>(dst, memberReg);
             optReg = dst;
             return;
@@ -1037,6 +1054,8 @@ namespace cial::inter {
                 entries.emplace_back(0, reg); // fatNormal
             }
             freeRegister(memberReg);
+            if(superCtorCall)
+                _chunk->emit<MarkSuperCall>();
             _chunk->emitRaw<CallExpand>(dst, memberReg, Integer{ unnamedArgBase }, std::move(entries));
             optReg = dst;
             return;
@@ -1055,6 +1074,8 @@ namespace cial::inter {
             }
         }
         freeRegister(memberReg);
+        if(superCtorCall)
+            _chunk->emit<MarkSuperCall>();
         // 变长实参单指令调用（消逐参 Push 派发；语义等价）
         if(receiver) {
             _chunk->emitRaw<CallMethodV>(dst, memberReg, static_cast<Integer>(node->arguments.size()),

@@ -117,7 +117,8 @@
     O(GMethodC) \
     O(CallMethodV) \
     O(BinaryImm) \
-    O(CompareTestImm)
+    O(CompareTestImm) \
+    O(MarkSuperCall)
 // clang-format on
 
 namespace cial::vm {
@@ -444,6 +445,15 @@ namespace cial::inter {
     };
 
     // CompareTest 的右操作数立即数形态（kind 与 CompareTest 同一映射，同步 _zf）
+    // 紧邻调用前的标记：被调者来自 super.<Name>(...)，允许宿主把原生祖先类
+    // 的构造器就地初始化到当前脚本实例，而不是 CreateNew 一个新原生对象。
+    class MarkSuperCall : public Instruction {
+    public:
+        MarkSuperCall() = default;
+        TacOpCode opcode() const override { return TacOpCode::MarkSuperCall; }
+        std::string dump(const vm::VMState *) override;
+    };
+
     class CompareTestImm : public Instruction {
     public:
         TacOpCode comparison;

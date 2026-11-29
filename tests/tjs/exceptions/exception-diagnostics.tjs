@@ -1,0 +1,39 @@
+// 统一异常诊断字段：message/trace/cause/file/line，以及二元运算的原始操作数文案
+Scripts.execStorage("../assert.tjs");
+
+function throwNative() {
+    var value = %[];
+    return value - 1;
+}
+
+try {
+    throwNative();
+    assertTrue(false, "native error should be thrown");
+} catch(e) {
+    assertTrue(typeof e.message == "String");
+    assertTrue(e.message.indexOf("unsupported operand types") >= 0, e.message);
+    assertTrue(e.message.indexOf("Object(typeId=") >= 0, e.message);
+    assertTrue(typeof e.trace == "String" && e.trace.length > 0, "trace");
+    assertTrue(typeof e.cause == "String" && e.cause.length > 0, "cause");
+    assertTrue(typeof e.file == "String" && e.file.indexOf("exception-diagnostics") >= 0, e.file);
+    assertTrue(typeof e.line == "Integer" && ((int)e.line) > 0, "line");
+}
+
+// 脚本自己抛出的 Exception 保留自己的 message
+try {
+    throw new Exception("boom");
+} catch(e2) {
+    assertTrue(e2.message == "boom");
+}
+
+// 二元运算错误必须带上左右操作数的实际类型/值
+try {
+    var dict = %[];
+    var bad = dict - 1;
+    assertTrue(false, "dictionary minus integer should fail");
+} catch(e3) {
+    assertTrue(e3.message.indexOf("unsupported operand types") >= 0, e3.message);
+    assertTrue(e3.message.indexOf("Object(typeId=") >= 0, e3.message);
+}
+
+finishTests();

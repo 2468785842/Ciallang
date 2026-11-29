@@ -91,6 +91,8 @@ namespace cial::inter {
         ChunkOptimizer _optimize;
         // 只作用于本次顶层块；函数拥有声明时绑定的 this，不继承生成器开关。
         bool _scriptContext{};
+        // new X(...) 的操作数调用不是 super 构造：不发射 MarkSuperCall。
+        bool _inNewOperand{};
         void storeGlobal(Atom name, Register value);
         void loadGlobal(Atom name, Register value);
         void loadDeclarationContext(Register value);

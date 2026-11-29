@@ -561,6 +561,10 @@ namespace cial::vm {
         }
     }
 
+    void Bytecode::encode(Info &info, const inter::MarkSuperCall *) {
+        info.code.push_back(static_cast<u8>(VmOpCode::MarkSuperCall));
+    }
+
     void Bytecode::encode(Info &info, const inter::CollapseArgs *tac) {
         info.code.push_back(static_cast<u8>(VmOpCode::CollapseArgs));
         write<u16>(info.code, tac->dst.index());

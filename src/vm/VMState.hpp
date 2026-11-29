@@ -221,6 +221,9 @@ namespace cial::vm {
         // 最近一次抛出且未被脚本捕获路径消费的故障位置
         [[nodiscard]] const FaultInfo &fault() const noexcept { return _fault; }
 
+        // 本次调用是否来自 super.<Name>(...)（MarkSuperCall 在调用入口消费）。
+        [[nodiscard]] bool isSuperCtorCall() const noexcept { return _callIsSuperCtor; }
+
         void throwException(const Value &v) {
             _pending = PendingCF::Throw;
             _exValue = v;
@@ -313,6 +316,9 @@ namespace cial::vm {
         // 下每次全局访问一次真实调用，整数循环回归主因）
         Object *_globalObject{};
         bool _zf{ false };
+        // MarkSuperCall 标记与“本次调用来自 super.<Name>()”的调用点快照。
+        bool _superCtorMark{ false };
+        bool _callIsSuperCtor{ false };
         PendingCF _pending{};
         Value _exValue{};
         FaultInfo _fault{};

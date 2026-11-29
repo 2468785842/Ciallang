@@ -1,0 +1,17 @@
+// 后缀 ! 即时求值：Eval 在调用者上下文中执行，表达式里的 this 与调用帧一致
+Scripts.execStorage("../../assert.tjs");
+
+var target = %[];
+(function(e) { e!; } incontextof target)('this.value = 41');
+assertTrue(((int)target.value) == 41);
+
+var owner = %[ child: %[] ];
+(function(e) { e!; } incontextof owner)('this.child.name = "nested"');
+assertTrue(owner.child.name == "nested");
+
+var arr = [];
+(function(e) { e!; } incontextof arr)("this.add(7)");
+assertTrue(((int)arr.count) == 1);
+assertTrue(((int)arr[0]) == 7);
+
+finishTests();
