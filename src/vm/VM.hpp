@@ -226,6 +226,18 @@ namespace cial {
             if(!fn)
                 throw std::runtime_error("value is not callable");
 
+            // VM::callValue 用临时哨兵帧执行被调函数，真实脚本调用者会被临时帧
+            // 顶替；进入被调函数前把真实调用点登记到 trace 覆盖上下文，
+            // 使 CIAL_TRACE_EXEC 的 C 事件仍带真实文件行号与 SOURCE 过滤。
+            const vm::Chunk *traceCallerChunk = nullptr;
+            u64 traceCallerPc = 0;
+            if(_vmState != nullptr) {
+                if(const CallFrame *frame = _vmState->curFrame(); frame != nullptr) {
+                    traceCallerChunk = frame->chunk;
+                    traceCallerPc = frame->pc;
+                }
+            }
+
             constexpr u16 retReg = 0;
             constexpr u16 excReg = 1; // 异常值槽：须非 0——unwind 以 if(exValueReg) 判"有无槽位"
             vm::Chunk tmpChunk{};
@@ -254,6 +266,8 @@ namespace cial {
             for(size_t i = 0; i < argCount; ++i)
                 _vmState->push(args[i]);
 
+            _vmState->execTraceCallerContext(traceCallerChunk, traceCallerPc);
+            DEFER { _vmState->execTraceCallerContext(nullptr, 0); };
             fn->call(*_vmState, retReg, argCount);
             _vmState->makeClosure();
             const u32 stackTop = _vmState->context.stackTop();

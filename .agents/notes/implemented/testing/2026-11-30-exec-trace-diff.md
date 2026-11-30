@@ -33,3 +33,12 @@ Status: implemented
 - 补 Ciallang 类对象/`new` 回落路径与宿主桥接 HostObject 调用的 C/N 事件；
 - TJS2 侧补原生调用的独立 `N`（如需与 Ciallang 的 N 逐条对齐）；
 - 游戏级轨迹受定时器/宿主回调时序影响，仍需 `*_TRACE_EXEC_SOURCE` 或全局开关限定窗口。
+
+## 补充：VM::callValue 调用点归属（构造器/回调）
+
+`ClassObject::call` 经 `invokeClassScript` → `VM::callValue` 用临时哨兵帧执行被调函数，
+真实脚本调用者被临时帧顶替，导致构造器等调用既没有调用点行号也被 SOURCE 过滤丢掉。
+`VMState` 增加 trace 调用者覆盖上下文（`execTraceCallerContext/CallerChunk/CallerPc`），
+`VM::callValue` 在进入被调函数前登记真实调用点、退出恢复；`execTraceFunctionEnter`
+优先使用覆盖上下文。验证：AfterStartup 确定性窗口里 `new TrBox(5)` 现在记录
+`C … n=TrBox.ctor argc=1 args=[5]` 与对应 `R`。

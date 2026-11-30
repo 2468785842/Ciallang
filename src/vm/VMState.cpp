@@ -266,7 +266,11 @@ namespace cial::vm {
         if(!execTraceEnabled())
             return 0;
         const CallFrame *caller = _curFrame;
-        if(caller == nullptr || caller->chunk == nullptr || !execTraceSourceAllowed(caller->chunk->sourceName()))
+        const Chunk *callerChunk =
+            _execTraceCallerChunk != nullptr ? _execTraceCallerChunk : (caller != nullptr ? caller->chunk : nullptr);
+        const u64 callerPc =
+            _execTraceCallerChunk != nullptr ? _execTraceCallerPc : (caller != nullptr ? caller->pc : 0);
+        if(callerChunk == nullptr || !execTraceSourceAllowed(callerChunk->sourceName()))
             return 0;
         const u64 seq = ++_execTraceSeq;
         ++_execTraceEvents;
@@ -277,18 +281,15 @@ namespace cial::vm {
                 text += ", ";
             text += execTraceValue(rt, args[i]);
         }
-        std::fprintf(
-            stderr, "[cial-exec] C %llu %s n=%s argc=%llu this=%s args=[%s]\n", static_cast<unsigned long long>(seq),
-            execTraceLoc(caller != nullptr ? caller->chunk : nullptr, caller != nullptr ? caller->pc : 0).c_str(),
-            execTraceName(rt, meta).c_str(), static_cast<unsigned long long>(argc),
-            execTraceValue(rt, receiver).c_str(), text.c_str());
+        std::fprintf(stderr, "[cial-exec] C %llu %s n=%s argc=%llu this=%s args=[%s]\n",
+                     static_cast<unsigned long long>(seq), execTraceLoc(callerChunk, callerPc).c_str(),
+                     execTraceName(rt, meta).c_str(), static_cast<unsigned long long>(argc),
+                     execTraceValue(rt, receiver).c_str(), text.c_str());
         return seq;
     }
 
     void VMState::execTraceReturn(const Value &ret) {
         if(!execTraceEnabled() || _curFrame == nullptr || _curFrame->traceSeq == 0)
-            return;
-        if(_curFrame->chunk != nullptr && !execTraceSourceAllowed(_curFrame->chunk->sourceName()))
             return;
         std::fprintf(stderr, "[cial-exec] R %llu n=%s v=%s\n", static_cast<unsigned long long>(_curFrame->traceSeq),
                      execTraceName(rt, _curFrame->funcMeta).c_str(), execTraceValue(rt, ret).c_str());

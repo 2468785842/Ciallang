@@ -113,6 +113,14 @@ namespace cial::vm {
         void execTraceNativeReturn(u64 seq, const Value &ret);
         void execTraceBranch(bool taken);
         void execTraceCondition(const Value &value, const Chunk *chunk, u64 pc);
+        // VM::callValue 的临时哨兵帧会顶替真实脚本调用者：进入被调函数前把
+        // 真实调用点挂到这两个字段，execTraceFunctionEnter 优先使用它们。
+        [[nodiscard]] const Chunk *execTraceCallerChunk() const { return _execTraceCallerChunk; }
+        [[nodiscard]] u64 execTraceCallerPc() const { return _execTraceCallerPc; }
+        void execTraceCallerContext(const Chunk *chunk, const u64 pc) {
+            _execTraceCallerChunk = chunk;
+            _execTraceCallerPc = pc;
+        }
 
         void setZF(const bool zf) { _zf = zf; }
 
@@ -347,6 +355,8 @@ namespace cial::vm {
         u64 _execTraceEvents{};
         bool _execTraceTestValid{};
         std::string _execTraceTestLoc{};
+        const Chunk *_execTraceCallerChunk{};
+        u64 _execTraceCallerPc{};
         Value _execTraceTest{};
         u64 _tailCallsEliminated{};
         bool _tailRecursionEnabled{};
