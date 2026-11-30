@@ -101,6 +101,19 @@ namespace cial::vm {
         void setThis(Atom atom, const Value &v) const;
         [[nodiscard]] Value getUpVal(Atom atom) const;
 
+        // CIAL_TRACE_EXEC 定向追踪（函数入口/返回、原生调用、条件分支）：
+        // 默认关闭，输出 [cial-exec] 单行事件，供 Ciallang 与参考后端按执行序 diff。
+        [[nodiscard]] bool execTraceEnabled() const;
+        u64 execTraceCallEnter(const FuncMeta *meta, const Value &receiver, u64 argc, const u16 *argRegs,
+                               const Value *regs, const Chunk *callerChunk, u64 callsitePc);
+        u64 execTraceFunctionEnter(const FuncMeta *meta, const Value &receiver, size_t argc);
+        void execTraceReturn(const Value &ret);
+        u64 execTraceNativeEnter(u64 argc, const u16 *argRegs, const Value *regs, const Chunk *callerChunk,
+                                 u64 callsitePc);
+        void execTraceNativeReturn(u64 seq, const Value &ret);
+        void execTraceBranch(bool taken);
+        void execTraceCondition(const Value &value, const Chunk *chunk, u64 pc);
+
         void setZF(const bool zf) { _zf = zf; }
 
         [[nodiscard]] bool getZF() const { return _zf; }
@@ -329,6 +342,12 @@ namespace cial::vm {
         // 可选模式状态置于末尾，保持已有解释器热字段的布局。
         ExecutionTrace *_executionTrace{};
         DebugHook *_debugHook{};
+        // CIAL_TRACE_EXEC 状态（默认关闭；字段常驻但只在追踪时更新）
+        u64 _execTraceSeq{};
+        u64 _execTraceEvents{};
+        bool _execTraceTestValid{};
+        std::string _execTraceTestLoc{};
+        Value _execTraceTest{};
         u64 _tailCallsEliminated{};
         bool _tailRecursionEnabled{};
         std::unique_ptr<IntegerJit> _integerJit;

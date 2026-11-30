@@ -105,3 +105,20 @@ TJSCompiler 的旧入口曾使用固定脚本路径；`d8044c3` 已提交 `TJSCo
 “哪个变量是 void / 哪个成员读到空”。注意 KAG 的 `KAGEnvImage` 自己定义了 `dm()`
 成员方法，类内裸 `dm(...)` 会被该同名方法拦截且默认静默，插装要用 `global.dm(...)`。
 排查流程与隔离副本约定见 KrKr2 仓库的 `.agents/skills/krkr-game-debug/SKILL.md`。
+
+### 执行轨迹（函数调用/返回、内置调用、条件分支）
+
+设置 `CIAL_TRACE_EXEC=1` 后 VM 会向 stderr 输出单行事件，用于和参考 TJS2 引擎按执行序对拍：
+
+- `C <seq> <文件:行> n=<名字> argc=<n> this=<接收者> args=[类型(值), ...]`：脚本函数入口（含方法/构造器）；
+- `R <seq> n=<名字> v=<类型(值)>`：同一调用的返回；
+- `N <seq> <文件:行> argc=<n> args=[...]` / `N <seq> r=<类型(值)>`：内置/原生函数调用前后；
+- `B <seq> <文件:行> taken=<0|1> cond=<判定值>`：条件跳转。
+
+`CIAL_TRACE_EXEC_LIMIT` 限制事件条数（默认 20000）；`CIAL_TRACE_EXEC_SOURCE=<源码名子串>`
+只记录调用方位于匹配源码的事件，便于把轨迹限制在确定性的脚本窗口内再与 TJS2 的
+`TJS_TRACE_EXEC` 对比。比较工具在 KrKr2 仓库 `tools/game-smoke/diff_exec_trace.py`，
+会归一化函数名/接收者并把本侧的 N 事件并成 C/R 事件。已知覆盖缺口：经类对象/`new`
+回落路径和宿主桥接（`CiallangRuntime.cpp` 的 HostObject）的调用暂未记录，
+对拍时先补齐这些路径，再判断是否为语义差异。
+

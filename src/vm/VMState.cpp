@@ -181,6 +181,164 @@ namespace cial::vm {
         context.global()->setProp(atom, value);
     }
 
+    namespace {
+        // CIAL_TRACE_EXEC：真实游戏/语料的行为轨迹（默认关闭）。单行文本事件：
+        // 函数入口/返回、内置（原生）调用、条件分支，供同一脚本在两个后端按执行序 diff。
+        bool execTraceFlag() {
+            static const bool enabled = [] {
+                const char *value = std::getenv("CIAL_TRACE_EXEC");
+                return value != nullptr && *value != '\0' && std::strcmp(value, "0") != 0;
+            }();
+            return enabled;
+        }
+        u64 execTraceEventLimit() {
+            static const u64 limit = [] {
+                const char *value = std::getenv("CIAL_TRACE_EXEC_LIMIT");
+                return value != nullptr && *value != '\0' ? static_cast<u64>(std::strtoull(value, nullptr, 10))
+                                                          : 20000ULL;
+            }();
+            return limit;
+        }
+        std::string execTraceValue(const Runtime &rt, const Value &value) {
+            if(value.isString()) {
+                std::string text = value.asString().unwrap()->toStdStr();
+                if(text.size() > 48)
+                    text = text.substr(0, 45) + "...";
+                return "String(\"" + text + "\")";
+            }
+            return valueSummary(rt, value);
+        }
+        std::string execTraceName(const Runtime &rt, const FuncMeta *meta) {
+            if(meta == nullptr)
+                return "<script>";
+            if(meta->ownerClass != nullptr) {
+                const ClassMeta *klass = meta->ownerClass;
+                for(size_t i = 0; i < klass->memberShapeMetas.size(); ++i) {
+                    if(klass->memberShapeMetas[i].isMethod && klass->memberMetas[i].funcMeta == meta)
+                        return atomText(rt, klass->memberShapeMetas[i].name);
+                }
+                if(klass->constructor == meta)
+                    return atomText(rt, klass->className) + ".ctor";
+            }
+            const std::string name = atomText(rt, meta->name);
+            return name.empty() ? "<anonymous>" : name;
+        }
+        bool execTraceSourceAllowed(const std::string &source) {
+            static const std::string filter = [] {
+                const char *value = std::getenv("CIAL_TRACE_EXEC_SOURCE");
+                return value != nullptr ? std::string(value) : std::string();
+            }();
+            return filter.empty() || source.find(filter) != std::string::npos;
+        }
+        std::string execTraceLoc(const Chunk *chunk, const u64 pc) {
+            if(chunk != nullptr) {
+                if(const auto instPc = chunk->instructionBefore(pc)) {
+                    if(const auto loc = chunk->lineAtBc(*instPc))
+                        return fmt::format("{}:{}", chunk->sourceName(), loc->start().line + 1);
+                }
+            }
+            return "?";
+        }
+    } // namespace
+
+    bool VMState::execTraceEnabled() const { return execTraceFlag() && _execTraceEvents < execTraceEventLimit(); }
+
+    u64 VMState::execTraceCallEnter(const FuncMeta *meta, const Value &receiver, const u64 argc, const u16 *argRegs,
+                                    const Value *regs, const Chunk *callerChunk, const u64 callsitePc) {
+        if(!execTraceEnabled() || (callerChunk != nullptr && !execTraceSourceAllowed(callerChunk->sourceName())))
+            return 0;
+        const u64 seq = ++_execTraceSeq;
+        ++_execTraceEvents;
+        std::string args;
+        for(u64 i = 0; i < argc; ++i) {
+            if(i != 0)
+                args += ", ";
+            args += execTraceValue(rt, regs[argRegs[i]]);
+        }
+        std::fprintf(stderr, "[cial-exec] C %llu %s n=%s argc=%llu this=%s args=[%s]\n",
+                     static_cast<unsigned long long>(seq), execTraceLoc(callerChunk, callsitePc).c_str(),
+                     execTraceName(rt, meta).c_str(), static_cast<unsigned long long>(argc),
+                     execTraceValue(rt, receiver).c_str(), args.c_str());
+        return seq;
+    }
+
+    u64 VMState::execTraceFunctionEnter(const FuncMeta *meta, const Value &receiver, const size_t argc) {
+        if(!execTraceEnabled())
+            return 0;
+        const CallFrame *caller = _curFrame;
+        if(caller == nullptr || caller->chunk == nullptr || !execTraceSourceAllowed(caller->chunk->sourceName()))
+            return 0;
+        const u64 seq = ++_execTraceSeq;
+        ++_execTraceEvents;
+        const Value *args = caller != nullptr ? caller->getArgs(argc) : nullptr;
+        std::string text;
+        for(size_t i = 0; args != nullptr && i < argc; ++i) {
+            if(i != 0)
+                text += ", ";
+            text += execTraceValue(rt, args[i]);
+        }
+        std::fprintf(
+            stderr, "[cial-exec] C %llu %s n=%s argc=%llu this=%s args=[%s]\n", static_cast<unsigned long long>(seq),
+            execTraceLoc(caller != nullptr ? caller->chunk : nullptr, caller != nullptr ? caller->pc : 0).c_str(),
+            execTraceName(rt, meta).c_str(), static_cast<unsigned long long>(argc),
+            execTraceValue(rt, receiver).c_str(), text.c_str());
+        return seq;
+    }
+
+    void VMState::execTraceReturn(const Value &ret) {
+        if(!execTraceEnabled() || _curFrame == nullptr || _curFrame->traceSeq == 0)
+            return;
+        if(_curFrame->chunk != nullptr && !execTraceSourceAllowed(_curFrame->chunk->sourceName()))
+            return;
+        std::fprintf(stderr, "[cial-exec] R %llu n=%s v=%s\n", static_cast<unsigned long long>(_curFrame->traceSeq),
+                     execTraceName(rt, _curFrame->funcMeta).c_str(), execTraceValue(rt, ret).c_str());
+        _curFrame->traceSeq = 0;
+    }
+
+    u64 VMState::execTraceNativeEnter(const u64 argc, const u16 *argRegs, const Value *regs, const Chunk *callerChunk,
+                                      const u64 callsitePc) {
+        if(!execTraceEnabled() || (callerChunk != nullptr && !execTraceSourceAllowed(callerChunk->sourceName())))
+            return 0;
+        const u64 seq = ++_execTraceSeq;
+        ++_execTraceEvents;
+        std::string args;
+        for(u64 i = 0; i < argc; ++i) {
+            if(i != 0)
+                args += ", ";
+            args += execTraceValue(rt, regs[argRegs[i]]);
+        }
+        std::fprintf(stderr, "[cial-exec] N %llu %s argc=%llu args=[%s]\n", static_cast<unsigned long long>(seq),
+                     execTraceLoc(callerChunk, callsitePc).c_str(), static_cast<unsigned long long>(argc),
+                     args.c_str());
+        return seq;
+    }
+
+    void VMState::execTraceNativeReturn(const u64 seq, const Value &ret) {
+        if(!execTraceEnabled() || seq == 0)
+            return;
+        std::fprintf(stderr, "[cial-exec] N %llu r=%s\n", static_cast<unsigned long long>(seq),
+                     execTraceValue(rt, ret).c_str());
+    }
+
+    void VMState::execTraceCondition(const Value &value, const Chunk *chunk, const u64 pc) {
+        if(!execTraceEnabled())
+            return;
+        _execTraceTest = value;
+        _execTraceTestValid = true;
+        _execTraceTestLoc = execTraceLoc(chunk, pc);
+    }
+
+    void VMState::execTraceBranch(const bool taken) {
+        if(!execTraceEnabled() || !execTraceSourceAllowed(_execTraceTestLoc))
+            return;
+        const u64 seq = ++_execTraceSeq;
+        ++_execTraceEvents;
+        std::fprintf(stderr, "[cial-exec] B %llu %s taken=%d cond=%s\n", static_cast<unsigned long long>(seq),
+                     _execTraceTestLoc.c_str(), taken ? 1 : 0,
+                     _execTraceTestValid ? execTraceValue(rt, _execTraceTest).c_str() : "-");
+        _execTraceTestValid = false;
+    }
+
     const Value &VMState::reg(const u16 reg) const { return _curFrame->getReg(reg); }
 
     Value &VMState::regRef(const u16 reg) const { return _curFrame->getReg(reg); }
@@ -1087,6 +1245,11 @@ namespace cial::vm {
     DISPATCH_OP_METHOD(Test) {
         const u16 r1 = read<u16>(ip, pc);
         _zf = regs[r1].asBool();
+        if(execTraceEnabled()) {
+            _execTraceTest = regs[r1];
+            _execTraceTestValid = true;
+            _execTraceTestLoc = execTraceLoc(cur->chunk, pc);
+        }
         return DispatchRet::Continue;
     }
 
@@ -1129,6 +1292,7 @@ namespace cial::vm {
                 dst = value;
             }
         }
+        execTraceReturn(regs[r1]);
         return DispatchRet::Return;
     }
 
@@ -1140,6 +1304,8 @@ namespace cial::vm {
 
     DISPATCH_OP_METHOD(JmpE) {
         const u32 addr = read<u32>(ip, pc);
+        if(execTraceEnabled())
+            execTraceBranch(_zf);
         if(_zf)
             pc = addr;
         return DispatchRet::Continue;
@@ -1147,6 +1313,8 @@ namespace cial::vm {
 
     DISPATCH_OP_METHOD(JmpNE) {
         const u32 addr = read<u32>(ip, pc);
+        if(execTraceEnabled())
+            execTraceBranch(!_zf);
         if(!_zf)
             pc = addr;
         return DispatchRet::Continue;
@@ -1688,6 +1856,8 @@ namespace cial::vm {
         const u16 r2 = read<u16>(ip, pc);                                                                              \
         const u16 r3 = read<u16>(ip, pc);                                                                              \
         regs[r3] = Value{ (expr) };                                                                                    \
+        if(execTraceEnabled())                                                                                         \
+            execTraceCondition(regs[r3], cur->chunk, pc);                                                              \
         return DispatchRet::Continue;                                                                                  \
     }
 
@@ -1703,9 +1873,13 @@ namespace cial::vm {
         const Value &b = regs[r2];
         if(a.isIntegerFast() && b.isIntegerFast()) {
             regs[r3] = Value{ Integer{ a.asIntegerUnsafe() < b.asIntegerUnsafe() } };
+            if(execTraceEnabled())
+                execTraceCondition(regs[r3], cur->chunk, pc);
             return DispatchRet::Continue;
         }
         regs[r3] = Value{ a.littlerThan(b).unwrap() };
+        if(execTraceEnabled())
+            execTraceCondition(regs[r3], cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1784,6 +1958,8 @@ namespace cial::vm {
         else
             regs[dst] = Value{ Integer{ result } };
         _zf = result;
+        if(execTraceEnabled())
+            execTraceCondition(regs[dst], cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1904,6 +2080,8 @@ namespace cial::vm {
         else
             regs[dst] = Value{ Integer{ result } };
         _zf = result;
+        if(execTraceEnabled())
+            execTraceCondition(regs[dst], cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1911,6 +2089,8 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
         _zf = regs[r1].equals(regs[r2]);
+        if(execTraceEnabled())
+            execTraceCondition(Value{ Integer{ static_cast<i64>(_zf) } }, cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1918,6 +2098,8 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
         _zf = regs[r1].discernEquals(regs[r2]);
+        if(execTraceEnabled())
+            execTraceCondition(Value{ Integer{ static_cast<i64>(_zf) } }, cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1925,6 +2107,8 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
         _zf = regs[r1].littlerThan(regs[r2]).unwrap();
+        if(execTraceEnabled())
+            execTraceCondition(Value{ Integer{ static_cast<i64>(_zf) } }, cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -1932,6 +2116,8 @@ namespace cial::vm {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
         _zf = regs[r1].greaterThan(regs[r2]).unwrap();
+        if(execTraceEnabled())
+            execTraceCondition(Value{ Integer{ static_cast<i64>(_zf) } }, cur->chunk, pc);
         return DispatchRet::Continue;
     }
 
@@ -2278,6 +2464,8 @@ namespace cial::vm {
                                  valueSummary(rt, receiver && receiver->isObject() ? *receiver : cur->thisObj).c_str(),
                                  args.c_str());
                 }
+                const Value traceReceiver = receiver && receiver->isObject() ? *receiver : cur->thisObj;
+                const u64 traceSeq = execTraceCallEnter(meta, traceReceiver, argc, argRegs, regs, cur->chunk, pc);
                 const u32 arity = meta->arity;
                 const u32 argc32 = static_cast<u32>(argc);
                 const bool needTail = argc32 > arity || meta->hasCollapse;
@@ -2303,6 +2491,7 @@ namespace cial::vm {
                 allocCallFrame(fn->meta, dst, needTail ? argc : 0, /*argWindowDirect=*/true);
                 dumpFunctionChunk(rt, fn->meta);
                 CallFrame *nf = curFrame();
+                nf->traceSeq = traceSeq;
                 nf->actualArgc = argc32;
                 Value *w = nf->regs();
                 const u32 head = argc32 < arity ? argc32 : arity;
@@ -2348,6 +2537,7 @@ namespace cial::vm {
             // 全部 64 槽（每次调用 1KB 冗余流量），只构造实际数量并在回调后析构
             if(callee->typeId() == TypeId::NativeFunction) {
                 auto *nativeFn = static_cast<NativeFunction *>(callee);
+                const u64 nativeTraceSeq = execTraceNativeEnter(argc, argRegs, regs, cur->chunk, pc);
                 constexpr u64 maxDirectArgs = 64;
                 alignas(Value) unsigned char argBuf[maxDirectArgs * sizeof(Value)];
                 auto *const localArgs = reinterpret_cast<Value *>(argBuf);
@@ -2368,7 +2558,9 @@ namespace cial::vm {
                     new(argBuf + built * sizeof(Value)) Value();
                 cur->pc = pc;
                 const Value recv = receiver && !receiver->isVoid() ? *receiver : nativeFn->boundThis();
-                regs[dst] = nativeFn->callDirect(*this, recv, n, localArgs);
+                const Value nativeResult = nativeFn->callDirect(*this, recv, n, localArgs);
+                execTraceNativeReturn(nativeTraceSeq, nativeResult);
+                regs[dst] = nativeResult;
                 return DispatchRet::Continue;
             }
         }

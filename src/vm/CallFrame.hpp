@@ -40,6 +40,8 @@ namespace cial {
         bool exceptionBoundary{};
         bool pcIsInstruction{}; // finalizer 重入时 pc 是当前指令，而非返回位置
         bool tailElided{};
+        // CIAL_TRACE_EXEC 定向追踪用：进入帧时分配的事件序号（0 = 未追踪）
+        u64 traceSeq{};
         // 进入帧时的 with 上下文栈深（VMState::allocCallFrame 填写）：
         // 帧释放时 withStack 截断到此深度（unwind/正常返回共用 freeCallFrame）
         size_t withDepth{};
@@ -95,7 +97,7 @@ namespace cial {
             closure(callFrame.closure), chunk(callFrame.chunk), funcMeta(callFrame.funcMeta),
             thisObj(std::move(callFrame.thisObj)), thisData(callFrame.thisData), ret(callFrame.ret), pc(callFrame.pc),
             actualArgc(callFrame.actualArgc), exceptionBoundary(callFrame.exceptionBoundary),
-            pcIsInstruction(callFrame.pcIsInstruction), tailElided(callFrame.tailElided),
+            pcIsInstruction(callFrame.pcIsInstruction), tailElided(callFrame.tailElided), traceSeq(callFrame.traceSeq),
             withDepth(callFrame.withDepth), _pool(std::exchange(callFrame._pool, nullptr)), _sp(callFrame._sp) {}
 
         CallFrame &operator=(CallFrame &&callFrame) noexcept {

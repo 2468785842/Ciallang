@@ -27,6 +27,11 @@
 namespace cial {
 
     void Function::call(vm::VMState &vmState, const u32 ret, const size_t argCount) {
+        u64 traceSeq = 0;
+        if(meta) {
+            const Value traceThis = thisObj ? Value{ thisObj } : vmState.curFrame()->thisObj;
+            traceSeq = vmState.execTraceFunctionEnter(meta, traceThis, argCount);
+        }
         if(meta) {
             std::string name;
             if(const auto *entry = vmState.rt.atomTable.get(meta->name); entry && entry->str)
@@ -57,6 +62,7 @@ namespace cial {
 
         vmState.allocCallFrame(meta, ret, excess > 0 ? argCount : 0);
         auto *currentCallFrame = vmState.curFrame();
+        currentCallFrame->traceSeq = traceSeq;
         currentCallFrame->actualArgc = static_cast<u32>(argCount);
         if(excess > 0) {
             for(size_t i = 0; i < meta->arity; ++i)
