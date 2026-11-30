@@ -741,7 +741,17 @@ namespace cial::vm {
                 Value tmp;
                 auto *klass = static_cast<ClassObject *>(obj);
                 bool resolved = false;
-                if(!klass->hasProp(atom)) {
+                // 编译器补的空 finalize 只是占位：让 findClassMethod 沿基类链
+                // 找真实 finalize，而不是直接返回占位函数。
+                bool ownSyntheticFinalize = false;
+                if(klass->meta) {
+                    if(const i64 index = klass->meta->hasMember(atom); index > -1) {
+                        const auto shape = klass->meta->getMemberShape(index);
+                        ownSyntheticFinalize = shape.isMethod && !shape.isStatic &&
+                            klass->meta->getMember(index).funcMeta->syntheticFinalizer;
+                    }
+                }
+                if(!klass->hasProp(atom) || ownSyntheticFinalize) {
                     if(auto *method = findClassMethod(vmState, klass->meta, atom)) {
                         tmp = Value{ vmState.rt.create<Function>(method).get() };
                         resolved = true;
@@ -818,10 +828,9 @@ namespace cial::vm {
         }
 
         // Native property（如 str.length / octet.length）
-        // void 等无方法表的值：直接报脚本异常（旧实现 Debug 下 assert 崩溃，
-        // Release 走 findProperty/None 落空后 throw——两配置行为不一致）
-        // TJS2 里对 void 的成员读取得到 void（`kag.x` 在 kag 尚未创建时
-        // 不应中断脚本）。KAG 的 option.tjs 在类定义期访问尚未创建的 kag。
+        // void 等无方法表的值：TJS2 对 `void.x` 抛类型转换错误，但 KAG 的
+        // option.tjs:273 在 kag 尚未创建时读取 `kag.showFixedPitchOnlyInFontSelector`，
+        // Ciallang 的加载顺序会提前执行到这里；保持返回 void 以兼容启动。
         if(val.isVoid()) {
             dst = Value{};
             return;
@@ -898,6 +907,15 @@ namespace cial::vm {
      * entryStackTop 记录进入时的栈深：被调帧执行完毕（栈回落到入口之下）即返回，
      * 交还给触发嵌套调用的 dispatch 继续。
      */
+    void VMState::processPendingNativeInvalidation() {
+        CallFrame *frame = _curFrame;
+        if(!frame || !frame->pendingNativeInvalidation)
+            return;
+        Object *object = frame->pendingNativeInvalidation;
+        frame->pendingNativeInvalidation = nullptr;
+        object->invalidateNative();
+    }
+
     void VMState::drainFinalizers() {
         auto &gc = rt.markSweep;
         if(gc.drainingFinalizers || gc.pendingFinalizers.empty())
@@ -1277,16 +1295,22 @@ namespace cial::vm {
         // invalidate 会把 finalize 帧压栈（如果类定义了 finalize）；
         // run 缓存了当前帧，必须跳到新帧执行完再回来
         const size_t top = _stackTop;
-        auto *object = regs[r1].isObject() ? dynamic_cast<DataObject *>(regs[r1].asObject().unwrap()) : nullptr;
-        const bool invalidated = object && object->isValid();
-        if(invalidated)
-            object->invalidate();
+        // 与 TJS2 VM_INV 一致：对任意对象调用 Invalidate，返回是否真正失效。
+        // DataObject 走脚本 finalize；宿主包装（HostObject/NativeFacet）在桥接里
+        // 转发到 iTJSDispatch2::Invalidate，native Layer 依赖它从父层摘除。
+        auto *object = regs[r1].isObject() ? regs[r1].asObject().unwrap() : nullptr;
+        const bool invalidated = object && object->invalidate();
         // finalize 可重入并扩容寄存器池，写回须重新取得所属帧的窗口。
         cur->regs()[r1] = Value{ Integer{ invalidated } };
         if(_stackTop != top) {
+            // invalidate() 只压入 finalize 帧，脚本 finalize 稍后才执行；native
+            // 基类失效必须等它退出（finalize 里仍会读 window 等 native 成员）。
+            cur->pendingNativeInvalidation = object;
             cur->pc = pc;
             return DispatchRet::Call;
         }
+        if(object)
+            object->invalidateNative();
         return DispatchRet::Continue;
     }
 
@@ -1495,13 +1519,12 @@ namespace cial::vm {
     DISPATCH_OP_METHOD(ChkInv) {
         const u16 r1 = read<u16>(ip, pc);
         const u16 r2 = read<u16>(ip, pc);
-        // 原版 VM_CHKINV（tjsInterCodeExec.cpp:1177）：非对象值恒有效（true）；
-        // 对象按 IsValid 判定——本引擎仅 DataObject 跟踪失效状态，其余对象恒有效。
+        // 原版 VM_CHKINV（tjsInterCodeExec.cpp:1213）：非对象值恒有效（true）；
+        // 对象走 IsValid：DataObject 跟踪脚本失效，宿主包装转发到宿主 IsValid。
         if(regs[r1].isNull()) {
             throw std::runtime_error("null object access");
-        } else if(auto *data =
-                      regs[r1].isObject() ? dynamic_cast<DataObject *>(regs[r1].asObject().unwrap()) : nullptr) {
-            regs[r2] = Value{ Integer{ data->isValid() } };
+        } else if(auto *object = regs[r1].isObject() ? regs[r1].asObject().unwrap() : nullptr) {
+            regs[r2] = Value{ Integer{ object->isValid() } };
         } else {
             regs[r2] = Value{ Integer{ true } };
         }
@@ -2353,8 +2376,16 @@ namespace cial::vm {
                     default:
                         return false;
                 }
-                if(destination && selfRegisters[destination->index()])
-                    return false; // 函数寄存器不得有其他定义（包含跨块重用）。
+                if(destination && selfRegisters[destination->index()]) {
+                    // 常量/数值/void 写入不会把 self 寄存器变成另一个可调用
+                    // 对象；函数末尾的隐式 void 回退（`load self *0`）就属于
+                    // 这种不可达定义，不能据此拒绝整个函数。
+                    const auto op = instruction->opcode();
+                    const bool scalar = op == TacOpCode::Load || op == TacOpCode::LoadImm ||
+                        op == TacOpCode::TestVoid || op == TacOpCode::ChgSign || op == TacOpCode::LNot;
+                    if(!scalar)
+                        return false; // 函数寄存器不得有其他定义（包含跨块重用）。
+                }
             }
             return true;
         }

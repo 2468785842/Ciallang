@@ -1,0 +1,26 @@
+// OOP - 继承的 finalize 与类对象调用
+Scripts.execStorage("../assert.tjs");
+
+// 派生类没有自己的 finalize 时，TJS2 执行基类 finalize。
+class Base {
+    var x = 7;
+    function finalize() { global.__fin = this.x; }
+}
+class Derived extends Base { }
+var derived = new Derived();
+global.__fin = 0;
+invalidate derived;
+assertTrue(global.__fin == 7);
+
+// 类对象访问必须优先解析基类真实 finalize，而不是编译器补的空占位；
+// 调用点 this 仍是当前实例（KAG 的 global.KAGEnvLayer.finalize() 形态）。
+class Middle extends Base { }
+class Leaf extends Middle {
+    function finalize() { global.Middle.finalize(); }
+}
+var leaf = new Leaf();
+global.__fin = 0;
+invalidate leaf;
+assertTrue(global.__fin == 7);
+
+finishTests();

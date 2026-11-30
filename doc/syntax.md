@@ -142,11 +142,12 @@ class 类名 extends 父类1, 父类2 … {   // 多继承，后面的覆盖前�
 }
 ```
 
-- 语义要点（TJS2 特有，Ciallang 以 29 个类测试固化）：
+- 语义要点（TJS2 特有，Ciallang 以 `tests/tjs/class-extends/` 用例固化）：
   - 类体允许普通语句，例如字段声明后的 `wwFollowing += wwFollowingWeak;`；语句与字段初始化按源码序在每个新实例上执行，早于构造函数。实现见 `ClassDeclNode::statements`、`Parser.cpp` 的 `ClassDeclParser` 与 `IRGenerator.cpp` 的类初始化生成；内联回归见 `tests/sdk_test.cpp` 的 class body statements 用例。
   - 成员解析走 **slot 链**（实例字段 → 本类 → 父类链），`super` 显式跨层；
+  - `extends` 后是表达式（通常为父类名）：TJS2 只在**每次实例化**时求值，类定义只登记名字；`super` 访问会再次求值。KAG 的惰性 property getter（`KAGLoadScript`）因此不会被类定义提前触发。回归 `tests/tjs/class-extends/lazy-base-getter.tjs`。
   - 方法访问按对象绑定 this（字节码侧经闭包 objthis，本项目经 `DataObject::getProp` 克隆绑定）；
-  - 显式 `invalidate obj` 同步调用 `finalize`；不可达对象由 GC 排队，在 VM 安全点执行终结回调。
+  - 显式 `invalidate obj` 对任意对象生效：脚本 `finalize` 压帧执行，native 基类在 finalize 返回后才失效（`VMState::Inv`/`invalidateNative`）；派生类没有自己的 `finalize` 时执行基类实现，类对象访问 `global.Base.finalize()` 也解析基类真实方法（编译器补的空 finalize 不遮蔽继承实现）。不可达对象由 GC 排队，在 VM 安全点执行终结回调。
 - getter 抛出的任意异常值按普通调用传播到外层 `try/catch`，捕获后后续语句仅执行一次；诊断栈不写入异常值或 `e.message`（`src/types/Property.hpp`、`src/vm/VMState.cpp`）。
 - 状态：class/多继承/property/构造函数/super ✅；`finalize` 触发时机 ✅（GC 保活队列 + VM 安全点 drain，tests/interpreter_test.cpp）；`static` ✅ 定论——原版保留字但无文法规则（tjs.y 零产生式），类内 `static` 原版即语法错误，本项目同为编译错误（tests/compat_reserved_test.cpp）。
 

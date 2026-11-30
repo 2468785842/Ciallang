@@ -22,6 +22,7 @@
 
 namespace cial {
     class DataObject;
+    class Object;
 
     struct CallFrame {
         CallFrame *closure{};
@@ -40,6 +41,9 @@ namespace cial {
         bool exceptionBoundary{};
         bool pcIsInstruction{}; // finalizer 重入时 pc 是当前指令，而非返回位置
         bool tailElided{};
+        // 本帧执行 invalidate 且压入了 finalize 帧时，脚本 finalize 退出后
+        // 由 freeCallFrame 调用该对象的 invalidateNative()（native 基类失效）。
+        Object *pendingNativeInvalidation{};
         // CIAL_TRACE_EXEC 定向追踪用：进入帧时分配的事件序号（0 = 未追踪）
         u64 traceSeq{};
         // 进入帧时的 with 上下文栈深（VMState::allocCallFrame 填写）：
@@ -97,7 +101,8 @@ namespace cial {
             closure(callFrame.closure), chunk(callFrame.chunk), funcMeta(callFrame.funcMeta),
             thisObj(std::move(callFrame.thisObj)), thisData(callFrame.thisData), ret(callFrame.ret), pc(callFrame.pc),
             actualArgc(callFrame.actualArgc), exceptionBoundary(callFrame.exceptionBoundary),
-            pcIsInstruction(callFrame.pcIsInstruction), tailElided(callFrame.tailElided), traceSeq(callFrame.traceSeq),
+            pcIsInstruction(callFrame.pcIsInstruction), tailElided(callFrame.tailElided),
+            pendingNativeInvalidation(callFrame.pendingNativeInvalidation), traceSeq(callFrame.traceSeq),
             withDepth(callFrame.withDepth), _pool(std::exchange(callFrame._pool, nullptr)), _sp(callFrame._sp) {}
 
         CallFrame &operator=(CallFrame &&callFrame) noexcept {

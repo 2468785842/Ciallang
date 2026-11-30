@@ -1,0 +1,44 @@
+// TJS2 在类定义期不读取 extends 基类表达式：读取（以及 KAG 惰性 property
+// 的 getter/KAGLoadScript）发生在每次实例化；super 访问会再次读取。
+// 回归基线：Ciallang 曾在定义期求值，并在 new 时重复求值。
+Scripts.execStorage("../assert.tjs");
+
+var hits = 0;
+
+class RealBase {
+    function RealBase() {}
+}
+
+property LazyBase {
+    getter() { ++hits; return RealBase; }
+}
+
+class Empty extends LazyBase {
+    function Empty() {}
+}
+
+assertTrue(hits == 0, "class definition must not evaluate the base expression");
+
+var e = new Empty();
+assertTrue(hits == 1, "one instantiation evaluates the base once");
+
+var e2 = new Empty();
+assertTrue(hits == 2, "each instantiation evaluates the base once");
+
+class WithSuper extends LazyBase {
+    function WithSuper() { super.RealBase(); }
+}
+var before = hits;
+var w = new WithSuper();
+assertTrue(hits == before + 2, "instantiation and explicit super each evaluate once");
+
+class WithMethod extends LazyBase {
+    function WithMethod() {}
+    function readBase() { return super.RealBase; }
+}
+var m = new WithMethod();
+assertTrue(hits == before + 3, "method-class instantiation adds one evaluation");
+m.readBase();
+assertTrue(hits == before + 4, "super member access evaluates the base once");
+
+finishTests();

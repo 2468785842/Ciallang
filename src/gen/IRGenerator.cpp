@@ -1528,16 +1528,10 @@ namespace cial::inter {
         for(const auto *ext : node->extends) {
             const auto parentName = getAtomFromToken(ext->token);
             classMeta->extends.push_back(parentName);
-            // TJS2 在**类定义期**解析基类名：`class B extends A` 会立即读取 A
-            // 并建立 SuperClassGetter 链。KAG 的 Initialize.tjs 把 KAGPlugin 等
-            // 系统类声明成惰性 property，首次读取才加载对应脚本；只在 new 时
-            // 才查全局会让这里的 extends 取到 void，随后真正的构造调用失败。
-            // 这里在定义点读一次，保持惰性加载的触发时机与 TJS2 一致。
-            {
-                const auto probeReg = allocateRegister();
-                _chunk->emit<GGlobal>(parentName, probeReg);
-                freeRegister(probeReg);
-            }
+            // TJS2 不在类定义期求值 extends 基类表达式：`class B extends A` 只登记
+            // 名字，读取 A（以及 KAG 惰性 property 的 getter/KAGLoadScript）发生在
+            // 每次实例化与 super 访问。定义期求值会提前触发副作用并改变加载顺序，
+            // 与参考实现不一致；基线见 tests/tjs/class-extends/lazy-base-getter.tjs。
         }
 
         {

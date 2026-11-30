@@ -149,29 +149,40 @@ namespace cial {
 
         [[nodiscard]] ClassObject *getSuperClass() const { return _lastSuperClass; }
 
-        void invalidate() {
-            if(_isValid) {
-                // 先复位，finalize 回调期间再次进入也不会重复执行
-                _isValid = false;
-                const Atom finalizeAtom = _vmState->context.rt().atomTable.intern("finalize"_str);
-                // 没有 finalize 成员的类不能碰寄存器池：
-                // 旧实现无条件 pushVoid(1) 却只在有 finalize 时 pop(1)，
-                // GC sweep 批量析构时池指针会被逐个顶穿
-                if(const i64 idx = _class->meta->hasMember(finalizeAtom); idx > -1) {
-                    if(!_class->meta->getMemberShape(idx).isMethod ||
-                       _class->meta->getMember(idx).funcMeta->syntheticFinalizer)
-                        return;
-                    const size_t abs = _vmState->getRegPoolTop() - _vmState->curFrame()->getSP();
-                    _vmState->pushVoid(1);
-                    Function finalizeFun{ _class->meta->getMember(idx).funcMeta };
-                    finalizeFun.thisObj = this;
-                    finalizeFun.call(*_vmState, static_cast<u32>(abs), 0);
-                    _vmState->pop(1);
-                }
+        bool invalidate() override {
+            if(!_isValid)
+                return false;
+            // 先复位，finalize 回调期间再次进入也不会重复执行
+            _isValid = false;
+            const Atom finalizeAtom = _vmState->context.rt().atomTable.intern("finalize"_str);
+            // 没有 finalize 成员的类不能碰寄存器池：
+            // 旧实现无条件 pushVoid(1) 却只在有 finalize 时 pop(1)，
+            // GC sweep 批量析构时池指针会被逐个顶穿。
+            // 沿基类链找真实 finalize：派生类没有自己的 finalize 时，TJS2 会
+            // 执行继承实现（编译器补的空 finalize 不能遮蔽它）。
+            if(FuncMeta *finalizeMeta = findClassMethod(*_vmState, _class->meta, finalizeAtom);
+               finalizeMeta && !finalizeMeta->syntheticFinalizer) {
+                const size_t abs = _vmState->getRegPoolTop() - _vmState->curFrame()->getSP();
+                _vmState->pushVoid(1);
+                Function finalizeFun{ finalizeMeta };
+                finalizeFun.thisObj = this;
+                finalizeFun.call(*_vmState, static_cast<u32>(abs), 0);
+                _vmState->pop(1);
             }
+            return true;
         }
 
-        [[nodiscard]] bool isValid() const noexcept { return _isValid; }
+        // 原生基类的失效晚于脚本 finalize：finalize 里仍会读 native 成员
+        // （KAG 的 window.stopAction(this)），提前失效会让这些读取拿到
+        // INVALIDOBJECT。VMState::Inv 在 finalize 帧退出后再调用这里。
+        void invalidateNative() override {
+            if(_nativeBase)
+                _nativeBase->invalidate();
+        }
+
+        [[nodiscard]] bool isValid() const noexcept override {
+            return _isValid && (!_nativeBase || _nativeBase->isValid());
+        }
 
     private:
         bool _isValid{ true }; // 保留这个字段只是为了兼容性,我们不需要使用它, 主要是配合invalidate

@@ -179,6 +179,11 @@ namespace cial::vm {
             // 释放槽在下一次 allocCallFrame placement-new 时全量覆写（含字节码
             // 缓存字段清零）；原 new CallFrame{} 每次返回要清写全部字段
             _callStack[_stackTop].~CallFrame();
+            // 脚本 finalize 帧（以及其嵌套调用）已退出，此时才失效 native 基类；
+            // unwind 期间不执行宿主失效，与 TJS2 finalize 抛异常时跳过原生
+            // 实例失效的行为一致。
+            if(_pending == PendingCF::None)
+                processPendingNativeInvalidation();
         }
 
         [[nodiscard]] size_t getRegPoolTop() const { return _pool.used(); }
@@ -302,6 +307,8 @@ namespace cial::vm {
         template <bool Record, bool Native, bool Tail, bool Debug = false>
         void runLoop();
         DispatchRet dispatchTailCallV(CallFrame *cur, Value *regs, const u8 *ip, u64 &pc);
+        // 处理当前帧挂起的 native 基类失效（由 freeCallFrame 在帧退出后调用）
+        void processPendingNativeInvalidation();
         bool trySelfTailCall(CallFrame *cur, Value *regs, Object *callee, u16 dst, const u16 *argRegs, u32 argc,
                              u64 pc);
         FastRegisterPool &_pool{ context.regPool() };

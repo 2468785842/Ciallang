@@ -268,12 +268,14 @@ class CliTest(CliTestCase):
         excerpt = process.stderr.splitlines()
         self.assertTrue(any(line.rstrip().endswith('throw "inner"; }') for line in excerpt))
         self.assertEqual(excerpt[2], " " * (7 + 14) + "^")
-        # 被捕获的异常 message 保持纯净（println 输出字符串带引号）
-        self.script.write_text('try { var v = void; v.x; } catch(e) { println(e.message); }\n',
+        # 被捕获的异常 message 保持纯净（println 输出字符串带引号）。
+        # void 成员读按 KAG 兼容语义返回 void（option.tjs 在 kag 创建前读取），
+        # 这里用 void 成员写触发可捕获的运行期错误。
+        self.script.write_text('try { var v = void; v.x = 1; } catch(e) { println(e.message); }\n',
                                encoding="utf-8")
         process = self.run_cial(self.script)
         self.assertEqual(process.returncode, 0, process.stderr)
-        self.assertEqual(process.stdout.splitlines()[0], '"cannot access member of void"')
+        self.assertEqual(process.stdout.splitlines()[0], '"dprop obj is not object"')
         self.assertNotIn("line", process.stdout)
         # 连续执行不残留上一轮故障位置
         self.script.write_text('try { throw 1; } catch(e) {}\nthrow "second";\n', encoding="utf-8")

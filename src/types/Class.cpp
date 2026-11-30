@@ -77,13 +77,23 @@ namespace cial {
 
     FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name) {
         std::unordered_set<const ClassMeta *> visited;
+        // 编译器为没有 finalize 的类补的空 finalize 只是占位，不能遮蔽基类的
+        // 真实 finalize：KAG 的 KAGEnvSimpleLayer.finalize 通过
+        // global.KAGEnvLayer.finalize() 调用继承实现来回收 targetLayer。
+        FuncMeta *synthetic = nullptr;
         auto find = [&](const ClassMeta *current, auto &self) -> FuncMeta * {
             if(!current || !visited.insert(current).second)
                 return nullptr;
             const auto index = current->hasMember(name);
             if(index >= 0) {
                 const auto shape = current->getMemberShape(index);
-                return shape.isMethod && !shape.isStatic ? current->getMember(index).funcMeta : nullptr;
+                if(!shape.isMethod || shape.isStatic)
+                    return nullptr; // 派生类的字段/静态成员遮蔽基类方法
+                auto *method = current->getMember(index).funcMeta;
+                if(!method->syntheticFinalizer)
+                    return method;
+                if(!synthetic)
+                    synthetic = method;
             }
             for(const Atom parent : current->extends | std::views::reverse) {
                 if(!state.globalHas(parent))
@@ -99,11 +109,15 @@ namespace cial {
             }
             return nullptr;
         };
-        return find(meta, find);
+        if(auto *method = find(meta, find))
+            return method;
+        return synthetic;
     }
 
     ClassObject::ClassObject(ClassMeta *classMeta, Runtime *rt) : meta(classMeta), _rt(rt) {}
     namespace {
+        using ClassBases = Vec<std::pair<Atom, ClassObject *>>;
+
         void invokeClassScript(FuncMeta *meta, DataObject *instance, vm::VMState &state, size_t count = 0) {
             if(!meta)
                 return;
@@ -120,7 +134,8 @@ namespace cial {
 
         // 成员字段初始化（newClass 前半段，对构造器无依赖）：基类递归 + 当前类
         // 覆盖 + initDefaultVal 默认值脚本；未声明自定义构造函数时只执行字段初始化。
-        void initClassFields(DataObject *dataObject, const ClassObject *clazz, vm::VMState &vmState) {
+        void initClassFields(DataObject *dataObject, const ClassObject *clazz, vm::VMState &vmState,
+                             const ClassBases &topBases) {
             // 1. 定义一个用于追踪已访问类的集合
             std::unordered_set<ClassObject *> visited;
 
@@ -168,12 +183,14 @@ namespace cial {
             };
 
             // 3. 执行流程
-            // 首先，遍历当前类 clazz 的 extends 向量
-            for(Atom ext : clazz->meta->extends) {
-                const Value base = vmState.resolveGlobalBase(ext, vmState.getPC());
-                auto *baseClass =
-                    base.isObject() && !base.isNull() ? dynamic_cast<ClassObject *>(base.requireObject()) : nullptr;
-                initRecursive(baseClass, initRecursive);
+            // 基类表达式在本次构造开始时只求值一次（ClassObject::call 传入），
+            // 这里复用结果：既初始化基类字段，也登记 super 链，避免重复执行
+            // 惰性 property getter。TJS2 同样在实例化时求值，而不是类定义期。
+            for(const auto &[ext, baseClass] : topBases) {
+                if(baseClass) {
+                    initRecursive(baseClass, initRecursive);
+                    dataObject->setSuperClass(ext, baseClass);
+                }
             }
 
             // 最后，初始化当前类 (this/clazz) 的属性，确保覆盖基类的同名属性
@@ -202,8 +219,8 @@ namespace cial {
         }
 
         void newClass(DataObject *dataObject, const ClassObject *clazz, vm::VMState &vmState, const u32 ret,
-                      const size_t argCount) {
-            initClassFields(dataObject, clazz, vmState);
+                      const size_t argCount, const ClassBases &bases) {
+            initClassFields(dataObject, clazz, vmState, bases);
 
             invokeClassScript(clazz->meta->constructor, dataObject, vmState, argCount);
         }
@@ -224,26 +241,28 @@ namespace cial {
             std::fprintf(stderr, "[cial-call] new %s argc=%zu\n", className.c_str(), argCount);
         }
 
+        // 每次实例化只求值一次 extends 基类表达式；字段初始化与 super 链登记
+        // 复用同一结果，避免惰性 property getter 被执行两次。
+        auto resolveTopBases = [&]() {
+            ClassBases bases;
+            for(const Atom ext : meta->extends) {
+                const Value base = vmState.resolveGlobalBase(ext, vmState.getPC());
+                auto *parent =
+                    base.isObject() && !base.isNull() ? dynamic_cast<ClassObject *>(base.requireObject()) : nullptr;
+                bases.emplace_back(ext, parent);
+            }
+            return bases;
+        };
+
         if(!meta->constructor) {
             // 注意：无构造器类的 new 在原版 TJS2 为未定义行为（无规范语义）。
             // 此处按参考实现实测行为对齐（对拍：仅成员字段初始化（递归含基类），
             // 基类构造器不执行，B.b 保持字段默认值），较旧实现直接报错更宽容，
             // 兼容依赖此形态的脚本；super 解析走 extends 兜底（Super dispatch 已有）
+            const auto bases = resolveTopBases();
             const auto dataObject = vmState.rt.create<DataObject>(&vmState, this);
-            initClassFields(dataObject.get(), this, vmState);
-            // 没有构造器就没有显式 super.Base() 来登记基类实例：这里补登记，
-            // 让 `super.m()`（Super dispatch 的 getSuperClass 快路径）与派生链
-            // 在无构造器类上同样可用。TJS2 的 ctClass 初始化会为每个基类建立
-            // SuperClassGetter，与此对应。
-            for(const Atom extName : meta->extends) {
-                if(dataObject->getSuperClass(extName))
-                    continue;
-                const Value base = vmState.resolveGlobalBase(extName, vmState.getPC());
-                if(base.isObject() && !base.isNull()) {
-                    if(auto *parent = dynamic_cast<ClassObject *>(base.requireObject()))
-                        dataObject->setSuperClass(extName, parent);
-                }
-            }
+            // initClassFields 同时登记 super 链，无构造器类的 super.m() 也可见。
+            initClassFields(dataObject.get(), this, vmState, bases);
             vmState.pop(argCount);
             vmState.regRef(ret) = Value{ dataObject.get() };
             return;
@@ -259,9 +278,18 @@ namespace cial {
 
                     // extends may name a property/alias rather than the actual
                     // constructor. Match the resolved class as well as its name.
+                    // 构造期已登记解析好的基类：super 构造直接用它识别 this，
+                    // 不再执行惰性 getter；TJS2 的实例化一次 + super 访问一次
+                    // 与这里的分解一致。
                     const bool sameName = extName == meta->constructor->name;
-                    const Value base = sameName ? Value{} : vmState.resolveGlobalBase(extName, vmState.getPC());
-                    const bool sameClass = base.isObject() && !base.isNull() && base.requireObject() == this;
+                    ClassObject *baseClass = dataObject->getSuperClass(extName);
+                    if(!sameName && !baseClass) {
+                        const Value base = vmState.resolveGlobalBase(extName, vmState.getPC());
+                        baseClass = base.isObject() && !base.isNull()
+                            ? dynamic_cast<ClassObject *>(base.requireObject())
+                            : nullptr;
+                    }
+                    const bool sameClass = baseClass == this;
                     if(sameName || sameClass) {
                         invokeClassScript(meta->constructor, dataObject, vmState, argCount);
                         // 这里正在调用的 `this` 就是已解析的基类对象，无需再读
@@ -276,8 +304,9 @@ namespace cial {
             }
         }
 
+        const auto bases = resolveTopBases();
         const auto dataObject = vmState.rt.create<DataObject>(&vmState, this);
-        newClass(dataObject.get(), this, vmState, ret, argCount);
+        newClass(dataObject.get(), this, vmState, ret, argCount, bases);
 
         for(const Atom extName : meta->extends) {
             if(dataObject->getSuperClass(extName))
@@ -286,6 +315,7 @@ namespace cial {
             // TJS2 的 ctClass 初始化会为每个基类建立 SuperClassGetter，与是否调用
             // 基类构造器无关。缺了这一步 `super.m()` 会报「super class is not
             // initialized」，而 KAG 的派生层普遍省略基类构造器调用。
+            // 正常路径已在 initClassFields 登记；仅当基类解析为 void/非类时重试。
             const Value base = vmState.resolveGlobalBase(extName, vmState.getPC());
             if(base.isObject() && !base.isNull()) {
                 if(auto *parent = dynamic_cast<ClassObject *>(base.requireObject()))

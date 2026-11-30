@@ -59,6 +59,17 @@ namespace cial {
         // delete obj.member（TJS2 DeleteMember）：返回是否删除了成员
         [[nodiscard]] virtual bool delProp(Atom a) { throw std::runtime_error("Not support"); }
 
+        // invalidate obj / obj isvalid（TJS2 VM_INV / VM_CHKINV）。
+        // 返回是否确实失效；默认对象不跟踪失效状态（与旧实现一致）。
+        // 宿主桥接的 native 包装覆写它并转发到 iTJSDispatch2::Invalidate。
+        virtual bool invalidate() { return false; }
+
+        // invalidate() 之后需要释放的外部资源（宿主桥接的 native 实例）。
+        // 脚本 finalize 会压帧延后执行，VMState::Inv 在帧退出后才调用这里。
+        virtual void invalidateNative() {}
+
+        [[nodiscard]] virtual bool isValid() const noexcept { return true; }
+
     private:
         Atom _name = ATOM_INVALID;
     };
