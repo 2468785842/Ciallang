@@ -464,6 +464,7 @@ namespace cial::decompile {
                     case TacOpCode::ToString:
                     case TacOpCode::Inv:
                     case TacOpCode::Debugger:
+                    case TacOpCode::MarkSuperCall: // 仅标记紧随的 super.<Name>(...)
                         break;
                     case TacOpCode::Load: {
                         const auto kind = _chunk.getConstants()[inst->getOp2().value<ConstIdx>().index()].type();
@@ -710,7 +711,8 @@ namespace cial::decompile {
                 }
                 if(lastOp != TacOpCode::JmpNE &&
                    !(lastOp == TacOpCode::JmpE &&
-                     (_stateMachine || code[lastPc]->getOp1().value<Label>().address() <= block.start)))
+                     (_stateMachine || code[lastPc]->getOp1().value<Label>().address() <= block.start ||
+                      (lastPc > block.start && code[lastPc - 1]->opcode() == TacOpCode::Test))))
                     continue;
                 markCondCompare(block, lastPc, bi);
             }
@@ -1725,6 +1727,9 @@ namespace cial::decompile {
                     pushStmt(Stmt{
                         .kind = Stmt::Kind::ThrowStmt, .pc = _instPc, .src = slotOf(inst.getOp1().value<Register>()) });
                     break;
+                case TacOpCode::MarkSuperCall:
+                    // 标记紧随其后的 super.<Name>(...) 调用，本身不产生值/语句。
+                    break;
                 default:
                     fail(fmt::format("预检未覆盖的指令（opcode {}）", static_cast<int>(inst.opcode())));
                     break;
@@ -2617,15 +2622,15 @@ namespace cial::decompile {
                     continue;
                 if(def.usePcs.size() == 1) {
                     def.landing = landingFor(def.usePcs.front(), slot, defSlotAtPc);
-                    if(!spanClean(def, defSlotAtPc)) {
-                        if(_functionLike)
-                            def.materialized = true;
-                        else
-                            fail(fmt::format("pc {} 的临时值跨脏区间且顶层无局部作用域可物化", def.defPc));
-                    }
+                    // 顶层没有函数局部作用域，但可以引入唯一命名的全局临时
+                    // `var vN`（nextTempName 避开已有名字）；否则跨调用/脏区间
+                    // 的单次使用会被整单拒绝。
+                    if(!spanClean(def, defSlotAtPc))
+                        def.materialized = true;
                     continue;
                 }
-                // 多使用
+                // 多使用：函数体物化；顶层可安全复制时复制，否则同样物化为
+                // 唯一全局临时，避免仅因作用域层级拒绝可恢复的输入。
                 if(_functionLike) {
                     def.materialized = true;
                     continue;
@@ -2633,7 +2638,7 @@ namespace cial::decompile {
                 if(canDuplicate(def, defSlotAtPc))
                     def.duplicated = true;
                 else
-                    fail(fmt::format("pc {} 的临时值多使用且顶层复制会改变可观察行为", def.defPc));
+                    def.materialized = true;
             }
         }
 
@@ -4378,6 +4383,9 @@ namespace cial::decompile {
                 if(_switchPcs.contains(static_cast<u32>(pc)) ||
                    std::ranges::any_of(_doLoops, [&](const auto &entry) { return entry.second.condJumpPc == pc; }))
                     continue;
+                // 短路 || 的 Test+JmpE 条件：由 foldLogical 认领，不是 switch 派发。
+                if(pc > 0 && code[pc - 1]->opcode() == TacOpCode::Test)
+                    continue;
                 fail("switch 派发链形态不可识别（JmpE 不在可恢复的派发头上，M5）");
                 return;
             }
@@ -4462,6 +4470,7 @@ namespace cial::decompile {
             u32 elseBegin{}, elseEnd{}; // [elseBegin, elseEnd)
             u32 mergePc{}; // 汇合 pc（无 else = JmpNE 目标）
             u32 thenJmpPc{ INVALID }; // then 体末尾的汇合 Jmp
+            u32 condJumpPc{}; // 条件块末尾的 JmpNE/JmpE
         };
 
         // 头块分支形态扫描：then 体 [end, T)；体末块以 Jmp→M（M > T）结束则
@@ -4471,8 +4480,10 @@ namespace cial::decompile {
             const auto &block = _blocks[blockIdx];
             auto &code = _chunk.getInstVec();
             const size_t lastPc = block.end - 1;
-            if(code[lastPc]->opcode() != TacOpCode::JmpNE)
+            const auto jumpOp = code[lastPc]->opcode();
+            if(jumpOp != TacOpCode::JmpNE && jumpOp != TacOpCode::JmpE)
                 return false;
+            shape.condJumpPc = static_cast<u32>(lastPc);
             const auto t = code[lastPc]->getOp1().value<Label>().address();
             if(t < block.end || t > code.size())
                 return false; // t == block.end = 空 then 体
@@ -4538,7 +4549,7 @@ namespace cial::decompile {
         // 三元折叠 v1：两分支各为「单条纯叶定义 + d_local 拷入同一 dst」。
         // 命名 dst 合并为单条赋值语句，匿名 dst 绑定汇合版本节点
         [[nodiscard]] bool tryFoldTernary(const size_t blockIdx, const BranchShape &shape) {
-            if(!shape.hasElse)
+            if(!shape.hasElse || _chunk.getInstVec()[shape.condJumpPc]->opcode() != TacOpCode::JmpNE)
                 return false;
             auto &code = _chunk.getInstVec();
             const size_t thenValPc = shape.thenBegin;
@@ -4616,7 +4627,86 @@ namespace cial::decompile {
             return true;
         }
 
-        // 三元折叠（decideVersions 之前调用）：逐条件头尝试，成功则区域透明化
+        // 短路 && / || 折叠：条件块末尾 Test + JmpNE/JmpE，then 体是右侧求值，
+        // 末尾 DLocal 拷入与左侧相同的 dst；左侧值在 Test 前已拷入 dst。
+        // 折叠为 Binary("&&"/"||")，条件区与 then 体透明化，汇合处使用该节点。
+        [[nodiscard]] bool tryFoldLogical(const size_t blockIdx, const BranchShape &shape) {
+            if(shape.hasElse || shape.thenJmpPc != INVALID || shape.thenContentEnd <= shape.thenBegin)
+                return false;
+            // switch/循环体内部的 if 条件不能折成逻辑表达式：它们属于语句结构，
+            // 折叠会吞掉 case/循环体语句（CiallangSwitch 回归）。
+            for(size_t d = 0; d < _blocks.size(); ++d) {
+                if(d == blockIdx || !_dominators[blockIdx][d])
+                    continue;
+                if(_switches.contains(d) || _whileLoops.contains(d) ||
+                   _doLoops.contains(static_cast<u32>(_blocks[d].start)))
+                    return false;
+            }
+            auto &code = _chunk.getInstVec();
+            const auto &zone = _condZones[blockIdx];
+            if(zone.firstPc == INVALID || zone.firstPc == 0)
+                return false;
+            const auto jumpOp = code[shape.condJumpPc]->opcode();
+            if(jumpOp != TacOpCode::JmpNE && jumpOp != TacOpCode::JmpE)
+                return false;
+            const size_t lhsCopyPc = zone.firstPc - 1;
+            if(code[lhsCopyPc]->opcode() != TacOpCode::DLocal)
+                return false;
+            const auto *lhsCopy = static_cast<const inter::DLocal *>(code[lhsCopyPc].get());
+            const auto dst = lhsCopy->getOp2().value<Register>();
+            const size_t rhsCopyPc = shape.thenContentEnd - 1;
+            if(code[rhsCopyPc]->opcode() != TacOpCode::DLocal)
+                return false;
+            const auto *rhsCopy = static_cast<const inter::DLocal *>(code[rhsCopyPc].get());
+            if(!(rhsCopy->getOp2().value<Register>() == dst))
+                return false;
+            const auto nodeOfCopySource = [&](const size_t copyPc, const Register src) -> u32 {
+                const auto version = liveVersionAt(src, static_cast<u32>(copyPc));
+                if(version == INVALID)
+                    return INVALID;
+                return _defs[src.index()][version].node;
+            };
+            const u32 lhsNode = nodeOfCopySource(lhsCopyPc, lhsCopy->getOp1().value<Register>());
+            const u32 rhsNode = nodeOfCopySource(rhsCopyPc, rhsCopy->getOp1().value<Register>());
+            if(lhsNode == INVALID || rhsNode == INVALID)
+                return false;
+            const auto logical = newNode(Expr::Kind::Binary);
+            _nodes[logical].text = jumpOp == TacOpCode::JmpE ? "||" : "&&";
+            _nodes[logical].a = lhsNode;
+            _nodes[logical].b = rhsNode;
+            for(size_t pc = lhsCopyPc; pc <= shape.condJumpPc; ++pc)
+                _foldedPcs.insert(static_cast<u32>(pc));
+            for(size_t pc = shape.thenBegin; pc < shape.thenContentEnd; ++pc)
+                _foldedPcs.insert(static_cast<u32>(pc));
+            const auto name = localNameAt(dst, static_cast<u32>(rhsCopyPc) + 1);
+            if(!name.empty()) {
+                bool declare = false;
+                for(const auto &stmt : _stmts) {
+                    if(stmt.pc == lhsCopyPc && stmt.kind == Stmt::Kind::StoreLocal) {
+                        declare = stmt.declare;
+                        break;
+                    }
+                }
+                Vec<Stmt> kept;
+                kept.reserve(_stmts.size());
+                for(auto &stmt : _stmts) {
+                    if((stmt.pc == lhsCopyPc || stmt.pc == rhsCopyPc) && stmt.kind == Stmt::Kind::StoreLocal)
+                        continue;
+                    kept.push_back(std::move(stmt));
+                }
+                _stmts = std::move(kept);
+                Stmt stmt{ .kind = Stmt::Kind::StoreLocal, .pc = shape.mergePc, .exprNode = logical, .name = name };
+                stmt.declare = declare;
+                pushStmt(std::move(stmt));
+            } else {
+                const auto version = definedVersionAt(dst, static_cast<u32>(rhsCopyPc));
+                if(version != INVALID)
+                    _defs[dst.index()][version].node = logical;
+            }
+            return true;
+        }
+
+        // 三元/短路逻辑折叠（decideVersions 之前调用）：逐条件头尝试，成功则区域透明化
         void foldTernaries() {
             LoopCtx empty{};
             for(size_t bi = 0; bi < _blocks.size(); ++bi) {
@@ -4626,7 +4716,7 @@ namespace cial::decompile {
                 BranchShape shape;
                 if(!scanBranch(bi, empty, shape))
                     continue;
-                if(tryFoldTernary(bi, shape)) {
+                if(tryFoldTernary(bi, shape) || tryFoldLogical(bi, shape)) {
                     _foldedHeaders.insert(bi);
                     _foldedHeaderMerge[bi] = shape.mergePc;
                 }
@@ -4665,10 +4755,17 @@ namespace cial::decompile {
                 if(!ins.second && ins.first->second != entry.second)
                     multiScopeNames.insert(entry.first.second);
             }
+            // 入口块内的声明本来就在函数作用域，保留原位 `var name = init`
+            // 形式；只有落进循环/if/try 等嵌套块的声明才需要提升到入口。
+            std::set<std::string> entryBlockNames;
+            for(const auto &stmt : _stmts) {
+                if(stmt.kind == Stmt::Kind::StoreLocal && stmt.declare && blockAtPc(stmt.pc) == 0)
+                    entryBlockNames.insert(stmt.name);
+            }
             std::set<std::string> promotedNames;
             for(const auto &entry : _entryDeclarations) {
-                if(multiScopeNames.contains(entry.first.second))
-                    continue; // 同名多作用域（遮蔽）：保留原位 declare 语义
+                if(multiScopeNames.contains(entry.first.second) || entryBlockNames.contains(entry.first.second))
+                    continue; // 同名多作用域（遮蔽）/入口块声明：保留原位 declare 语义
                 promotedNames.insert(entry.first.second);
             }
             if(!promotedNames.empty()) {
