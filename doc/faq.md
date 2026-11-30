@@ -115,6 +115,8 @@ TJSCompiler 的旧入口曾使用固定脚本路径；`d8044c3` 已提交 `TJSCo
 - `N <seq> <文件:行> argc=<n> args=[...]` / `N <seq> r=<类型(值)>`：内置/原生函数调用前后；
 - `B <seq> <文件:行> taken=<0|1> cond=<判定值>`：条件跳转。
 
+窗口开关：脚本可设置 `global.__traceExecActive = true/false` 只在指定剧情区间记录；
+`CIAL_TRACE_EXEC_ALWAYS=1` 可跳过该开关做全量记录。
 `CIAL_TRACE_EXEC_LIMIT` 限制事件条数（默认 20000）；`CIAL_TRACE_EXEC_SOURCE=<源码名子串>`
 只记录调用方位于匹配源码的事件，便于把轨迹限制在确定性的脚本窗口内再与 TJS2 的
 `TJS_TRACE_EXEC` 对比。比较工具在 KrKr2 仓库 `tools/game-smoke/diff_exec_trace.py`，

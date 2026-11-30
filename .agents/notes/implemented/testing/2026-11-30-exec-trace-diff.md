@@ -42,3 +42,10 @@ Status: implemented
 `VM::callValue` 在进入被调函数前登记真实调用点、退出恢复；`execTraceFunctionEnter`
 优先使用覆盖上下文。验证：AfterStartup 确定性窗口里 `new TrBox(5)` 现在记录
 `C … n=TrBox.ctor argc=1 args=[5]` 与对应 `R`。
+
+## 补充：脚本窗口开关
+
+`execTraceEnabled` 支持脚本设置 `global.__traceExecActive` 圈定窗口，`CIAL_TRACE_EXEC_ALWAYS=1`
+跳过开关；用于只对比某段剧情内的调用序列。TJS2 侧对应实现经全局 PropGet 读取开关会破坏
+执行状态（真实游戏 1.ks:117 “Cannot convert (int)1 to Object”），TJS2 默认全量轨迹，
+窗口对拍请用 `TJS_TRACE_EXEC_SOURCE`/LIMIT。

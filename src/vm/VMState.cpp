@@ -241,7 +241,23 @@ namespace cial::vm {
         }
     } // namespace
 
-    bool VMState::execTraceEnabled() const { return execTraceFlag() && _execTraceEvents < execTraceEventLimit(); }
+    bool VMState::execTraceEnabled() const {
+        if(!execTraceFlag() || _execTraceEvents >= execTraceEventLimit())
+            return false;
+        static const bool always = std::getenv("CIAL_TRACE_EXEC_ALWAYS") != nullptr;
+        if(always)
+            return true;
+        // 脚本可用 global.__traceExecActive 精确圈定窗口（真实游戏里由 [eval] 标签
+        // 在目标场景前后开关）：只有该全局为真时才记录，便于两端对齐同一段剧情。
+        static const Atom activeAtom = rt.atomTable.intern("__traceExecActive", sizeof("__traceExecActive") - 1);
+        const Value *slot = cachedGlobal(activeAtom);
+        const bool active = slot != nullptr && slot->isIntegerFast() && slot->asIntegerUnsafe() != 0;
+        static const bool debug = std::getenv("CIAL_TRACE_EXEC_DEBUG") != nullptr;
+        if(debug)
+            std::fprintf(stderr, "[cial-exec-debug] gate slot=%s active=%d\n",
+                         slot != nullptr ? valueSummary(rt, *slot).c_str() : "<none>", active ? 1 : 0);
+        return active;
+    }
 
     u64 VMState::execTraceCallEnter(const FuncMeta *meta, const Value &receiver, const u64 argc, const u16 *argRegs,
                                     const Value *regs, const Chunk *callerChunk, const u64 callsitePc) {
