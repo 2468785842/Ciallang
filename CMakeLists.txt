@@ -58,6 +58,12 @@ execute_process(
     COMMAND_ERROR_IS_FATAL ANY)
 include("${CMAKE_CURRENT_BINARY_DIR}/generated/Version.cmake")
 project(Ciallang VERSION ${CIAL_VERSION} LANGUAGES CXX)
+# Windows CRT 把 getenv 等函数标记为已弃用（_CRT_INSECURE_DEPRECATE）；
+# clang-cl 在 CI 的 warnings-as-errors 下会因此编译失败。诊断开关按需读取
+# 环境变量，这里统一关闭该弃用提示，避免逐文件重复定义。
+if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
 # 能力查询头：来自构建开关（doc/roadmap.md §3.1）；在 option() 处理之后生成。
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Capability.hpp.in")
