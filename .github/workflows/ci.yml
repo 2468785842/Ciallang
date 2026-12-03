@@ -41,9 +41,9 @@ jobs:
           - {os: ubuntu-latest, platform: Linux, configuration: Release}
           - {os: macos-latest, platform: MacOS, configuration: Debug}
           - {os: macos-latest, platform: MacOS, configuration: Release}
-          - {os: windows-latest, platform: Windows, configuration: Debug}
-          - {os: windows-latest, platform: Windows, configuration: Release}
-          - {os: windows-latest, platform: Windows, configuration: Release, jit: 'ON'}
+          - {os: windows-2022, platform: Windows, configuration: Debug}
+          - {os: windows-2022, platform: Windows, configuration: Release}
+          - {os: windows-2022, platform: Windows, configuration: Release, jit: 'ON'}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
