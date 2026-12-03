@@ -316,11 +316,27 @@ namespace cial::format {
                 if(p.kind != Kind::Code || !opening(p.text))
                     continue;
                 p.multiline = p.text == "{";
+                // 子块结束后的换行来自块布局，不是本层的断行意图；把它算作本层
+                // 换行会让首轮内联的括号在第二轮变成多行（`(function (e) {
+                // ... }\nincontextof x)`），格式化因此不幂等。
+                bool afterBlock = false;
                 for(size_t j = i + 1; j <= p.match; ++j) {
-                    if(pieces[j].breaks || pieces[j].kind == Kind::LineComment || pieces[j].kind == Kind::Opaque)
+                    const auto &q = pieces[j];
+                    if(q.kind == Kind::LineComment || q.kind == Kind::Opaque) {
                         p.multiline = true;
-                    if(pieces[j].kind == Kind::Code && opening(pieces[j].text))
-                        j = pieces[j].match;
+                        afterBlock = false;
+                        continue;
+                    }
+                    if(q.kind == Kind::Code && opening(q.text)) {
+                        if(q.breaks && !afterBlock)
+                            p.multiline = true;
+                        afterBlock = q.text == "{";
+                        j = q.match;
+                        continue;
+                    }
+                    if(q.breaks && !afterBlock)
+                        p.multiline = true;
+                    afterBlock = false;
                 }
             }
             // 轻量语句边界只用于无花括号体的缩进，不重写语法或插入分号。

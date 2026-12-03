@@ -80,7 +80,7 @@ namespace cial::stdlib {
         if(vm->rt().hostEnumMembersHook &&
            vm->rt().hostEnumMembersHook(obj, [&](Atom name, const Value &) { keys.push_back(name); })) {
             for(const auto key : keys)
-                obj->delProp(key);
+                (void)obj->delProp(key);
             return;
         }
         throw std::runtime_error("Dictionary.clear cannot enumerate the receiver");

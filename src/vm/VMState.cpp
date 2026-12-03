@@ -1907,7 +1907,7 @@ namespace cial::vm {
             if(cur->funcMeta) {
                 for(const auto &local : cur->funcMeta->localVars) {
                     if(local.reg.index() == r1 || local.reg.index() == r2)
-                        std::fprintf(stderr, "  local %s -> %%u\n", atomText(rt, local.identifier).c_str(),
+                        std::fprintf(stderr, "  local %s -> %%%u\n", atomText(rt, local.identifier).c_str(),
                                      static_cast<unsigned>(local.reg.index()));
                 }
             }
