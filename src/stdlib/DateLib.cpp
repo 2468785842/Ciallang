@@ -1,8 +1,6 @@
 // Copyright (c) 2026/10/25
 //
 
-#define _CRT_SECURE_NO_WARNINGS
-
 #include "DateLib.hpp"
 #include "runtime/Context.hpp"
 

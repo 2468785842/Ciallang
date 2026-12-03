@@ -1,8 +1,6 @@
 // Copyright (c) 2026/10/26
 //
 
-#define _CRT_SECURE_NO_WARNINGS
-
 #include "DateParser.hpp"
 
 #include <cctype>

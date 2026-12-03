@@ -7,8 +7,6 @@
 // 文件文本编码：写出 UTF-8 + BOM、\r\n 行尾（TJS_TEXT_OUT_CRLF 同）；读取
 // 自动识别 UTF-8/UTF-16LE/BE BOM（可读真实 krkr 写出的 UTF-16 文件）。
 
-#define _CRT_SECURE_NO_WARNINGS
-
 #include "SerializeLib.hpp"
 #include "runtime/Context.hpp"
 
