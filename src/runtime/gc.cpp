@@ -14,6 +14,10 @@
 // Created by LiDon on 2025/9/29.
 //
 
+// CIAL_GC_STATS 读取环境变量；MSVC 的 getenv 在 /WX + clang 下会触发
+// 「使用不安全 CRT 函数」的弃用错误。
+#define _CRT_SECURE_NO_WARNINGS
+
 #include "gc.hpp"
 
 #include <algorithm>
