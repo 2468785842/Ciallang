@@ -25,6 +25,9 @@ namespace cial {
 
     class ClassObject;
     FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name);
+    // 沿继承链查找类声明的 property（含 meta 自身），未声明返回 nullptr。
+    PropMeta *findClassProperty(vm::VMState &state, const ClassMeta *meta, Atom name);
+    bool classDeclaresField(vm::VMState &state, const ClassMeta *meta, Atom name);
     ClassObject *findClassBase(vm::VMState &state, const ClassMeta *meta, Atom name);
 
     class ClassObject : public Object {

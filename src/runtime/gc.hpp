@@ -77,7 +77,9 @@ namespace cial {
 
     public:
         using MarkFunc = std::function<void()>;
-        explicit MarkSweep(const size_t size) : _head(initFreeList(size)) { _nextFree = _head; }
+        explicit MarkSweep(const size_t size) : _head(initFreeList(size)), _freeNodes(size), _lowWatermark(size / 4) {
+            _nextFree = _head;
+        }
 
         ~MarkSweep() {
             destroyObjects();
@@ -120,6 +122,15 @@ namespace cial {
         // 节点则抛出 std::runtime_error，绝不返回空指针
         MarkSweepHeader *findIdleNode(const MarkFunc &mark);
 
+        // 池满才回收会让整池都在装垃圾：真实游戏里回收后存活约 2.3 万节点，
+        // 而分配高峰可达十余万。低于水位就提前回收，池子不必按垃圾峰值配置。
+        void collectIfLow(const MarkFunc &mark) {
+            if(_freeNodes < _lowWatermark)
+                collect(mark);
+        }
+        [[nodiscard]] size_t freeNodes() const noexcept { return _freeNodes; }
+        void setLowWatermark(const size_t watermark) noexcept { _lowWatermark = watermark; }
+
         void sweep();
         void destroyObjects(); // 释放 C++ 资源；不执行脚本终结回调
 
@@ -136,9 +147,19 @@ namespace cial {
         // Byte Unit
         [[nodiscard]] std::pair<u32, u32> memoryInfo() const;
 
+        // 诊断用：遍历存活节点（CIAL_GC_STATS 的类型直方图）。
+        template <typename Visitor>
+        void visitLive(Visitor visit) const {
+            for(const MarkSweepHeader *cursor = _head; cursor; cursor = cursor->_next)
+                if(!cursor->_isFree)
+                    visit(*cursor);
+        }
+
     private:
         MarkSweepHeader *_nextFree{ nullptr };
         MarkSweepHeader *_head{ nullptr };
+        size_t _freeNodes{ 0 };
+        size_t _lowWatermark{ 0 };
 
         static MarkSweepHeader *initFreeList(const size_t freeListSize) {
             MarkSweepHeader *head{ nullptr };

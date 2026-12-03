@@ -75,6 +75,63 @@ namespace cial {
         return findClassBase(state, meta, name, visited);
     }
 
+    namespace {
+        // 沿 extends 链遍历（与 findClassMethod 同口径，基类名可能是惰性 property）。
+        template <typename Visitor>
+        void walkClassChain(vm::VMState &state, const ClassMeta *meta, Visitor visit) {
+            std::unordered_set<const ClassMeta *> visited;
+            auto walk = [&](const ClassMeta *current, auto &self) -> bool {
+                if(!current || !visited.insert(current).second)
+                    return false;
+                if(visit(current))
+                    return true;
+                for(const Atom parent : current->extends | std::views::reverse) {
+                    if(!state.globalHas(parent))
+                        continue;
+                    const Value base = state.resolveGlobalBase(parent, state.curFrame() ? state.getPC() : 0);
+                    if(base.isObject() && !base.isNull()) {
+                        if(auto *klass = dynamic_cast<ClassObject *>(base.requireObject())) {
+                            if(self(klass->meta, self))
+                                return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            walk(meta, walk);
+        }
+    } // namespace
+
+    PropMeta *findClassProperty(vm::VMState &state, const ClassMeta *meta, const Atom name) {
+        PropMeta *found = nullptr;
+        walkClassChain(state, meta, [&](const ClassMeta *current) {
+            const auto index = current->hasMember(name);
+            if(index < 0)
+                return false;
+            const auto shape = current->getMemberShape(index);
+            if(!shape.isProp)
+                return false;
+            found = current->getMember(index).propMeta;
+            return true;
+        });
+        return found;
+    }
+
+    bool classDeclaresField(vm::VMState &state, const ClassMeta *meta, const Atom name) {
+        bool declared = false;
+        walkClassChain(state, meta, [&](const ClassMeta *current) {
+            const auto index = current->hasMember(name);
+            if(index < 0)
+                return false;
+            const auto shape = current->getMemberShape(index);
+            if(!shape.isProp && !shape.isVar)
+                return false;
+            declared = true;
+            return true;
+        });
+        return declared;
+    }
+
     FuncMeta *findClassMethod(vm::VMState &state, const ClassMeta *meta, Atom name) {
         std::unordered_set<const ClassMeta *> visited;
         // 编译器为没有 finalize 的类补的空 finalize 只是占位，不能遮蔽基类的
@@ -387,7 +444,11 @@ namespace cial {
     }
 
     void DataObject::setProp(const Atom a, const Value &v) {
-        if(!_props.contains(a) && _nativeBase && _nativeBase->hasProp(a)) {
+        // 类声明的字段/property 属于脚本侧，不能被原生基类的同名成员截获：
+        // KAG 的 AffineLayer.property left 与原生 Layer.left 同名，构造期初始化
+        // 若写进原生层，实例就再也不会执行 property setter，整幅画面随之偏移。
+        if(!_props.contains(a) && _class && !classDeclaresField(*_vmState, _class->meta, a) && _nativeBase &&
+           _nativeBase->hasProp(a)) {
             _nativeBase->setProp(a, v);
             return;
         }

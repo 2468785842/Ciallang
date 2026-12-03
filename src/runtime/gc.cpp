@@ -16,20 +16,59 @@
 
 #include "gc.hpp"
 
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <fmt/format.h>
 #include <stdexcept>
+#include <string>
+#include <typeinfo>
+#include <unordered_map>
+#include <vector>
 
 namespace cial {
 
+    namespace {
+        // CIAL_GC_STATS：池接近耗尽时打印存活对象类型分布，用来判断是哪种对象
+        // 在滞留（真实游戏里通常是脚本派生原生类的实例及其包装）。
+        thread_local bool collecting = false;
+        void reportPoolStats(const MarkSweep &pool) {
+            const char *flag = std::getenv("CIAL_GC_STATS");
+            if(flag == nullptr || *flag == '\0')
+                return;
+            const bool after = collecting;
+            collecting = !collecting;
+            std::unordered_map<std::string, u32> histogram;
+            u32 live{ 0 };
+            pool.visitLive([&](const MarkSweepHeader &node) {
+                ++live;
+                ++histogram[typeid(node).name()];
+            });
+            std::vector<std::pair<u32, std::string>> sorted;
+            sorted.reserve(histogram.size());
+            for(auto &[name, count] : histogram)
+                sorted.emplace_back(count, name);
+            std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+            std::fprintf(stderr, "[cial-gc] %s live objects=%u types=%zu\n", after ? "after-collect" : "before-collect",
+                         live, sorted.size());
+            for(size_t i = 0; i < sorted.size() && i < 12; ++i)
+                std::fprintf(stderr, "[cial-gc]   %6u %s\n", sorted[i].first, sorted[i].second.c_str());
+        }
+    } // namespace
+
     MarkSweepHeader *MarkSweep::findIdleNode(const MarkFunc &mark) {
         find();
-        if(!_nextFree)
+        if(!_nextFree) {
+            reportPoolStats(*this);
             collect(mark);
+            reportPoolStats(*this);
+        }
         find();
 
         // 队列暂时保留了一整池对象时提供回调所需的分配空间。
         if(!_nextFree && !pendingFinalizers.empty()) {
             auto *extra = initFreeList(64);
+            _freeNodes += 64;
             auto *tail = extra;
             while(tail->_next)
                 tail = tail->_next;
@@ -61,6 +100,7 @@ namespace cial {
                 cursor->_isFree = true;
                 cursor->_marked = false;
                 _nextFree = cursor;
+                ++_freeNodes;
             }
         }
     }
@@ -75,6 +115,7 @@ namespace cial {
             new(cursor) MarkSweepHeader{};
             cursor->_next = next;
             cursor->_isFree = true;
+            ++_freeNodes;
         }
         _nextFree = _head;
     }

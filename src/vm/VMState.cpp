@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_set>
+#include "parser/ast/ExprNode.hpp"
 
 #include "../gen/IRGenerator.hpp"
 #include "../gen/Instruction.hpp"
@@ -26,7 +27,6 @@
 #include "common/Defer.hpp"
 #include "common/UTF16.hpp"
 #include "parser/Parser.hpp"
-#include "parser/ast/ExprNode.hpp"
 #include "stdlib/NativeRegister.hpp"
 #include "types/Array.hpp"
 #include "types/Class.hpp"
@@ -622,6 +622,29 @@ namespace cial::vm {
         }
     }
 
+    // 当前帧的脚本接收者（super.member 的目标实例）。super 的成员查找以类对象
+    // 为基座，但 property 的 setter/getter 必须以真实实例为 this 执行。
+    static DataObject *currentReceiver(VMState &vmState) {
+        CallFrame *frame = vmState.curFrame();
+        if(!frame || !frame->thisObj.isObject() || frame->thisObj.isNull())
+            return nullptr;
+        return dynamic_cast<DataObject *>(frame->thisObj.requireObject());
+    }
+
+    // super.property 的访问绑定到实例已有的 Property：同一个实例+同一个 PropMeta
+    // 只应存在一个属性对象，逐次新建既多出垃圾（真实游戏每秒上千次）也与 TJS2 的
+    // “槽位里就是那个 property”语义不符。只有实例槽位不是该属性时才新建。
+    static Value propertyForReceiver(VMState &vmState, DataObject *receiver, const Atom atom, PropMeta *propMeta) {
+        Value own = receiver->getProp(atom);
+        if(own.isObject() && !own.isNull()) {
+            if(auto *object = own.asObject().value();
+               object && object->typeId() == TypeId::Property && static_cast<Property *>(object)->propMeta == propMeta)
+                return own;
+        }
+        const auto holder = vmState.context.rt().create<Property>(receiver, propMeta);
+        return Value{ holder.get() };
+    }
+
     static bool propObjectSet(VMState &vmState, const Value &src, const Value &dst) {
         if(dst.isObject()) {
             // typeId 直判替代 dynamic_cast（Property 为 final，二者等价）
@@ -751,7 +774,13 @@ namespace cial::vm {
                             klass->meta->getMember(index).funcMeta->syntheticFinalizer;
                     }
                 }
-                if(!klass->hasProp(atom) || ownSyntheticFinalize) {
+                if(PropMeta *propMeta = findClassProperty(vmState, klass->meta, atom)) {
+                    if(auto *receiver = currentReceiver(vmState)) {
+                        tmp = propertyForReceiver(vmState, receiver, atom, propMeta);
+                        resolved = true;
+                    }
+                }
+                if(!resolved && (!klass->hasProp(atom) || ownSyntheticFinalize)) {
                     if(auto *method = findClassMethod(vmState, klass->meta, atom)) {
                         tmp = Value{ vmState.rt.create<Function>(method).get() };
                         resolved = true;
@@ -761,7 +790,7 @@ namespace cial::vm {
                         tmp = Value{ base };
                         resolved = true;
                     }
-                } else {
+                } else if(!resolved) {
                     tmp = obj->getProp(atom);
                     resolved = true;
                 }
@@ -871,6 +900,15 @@ namespace cial::vm {
         // 用 dynamic_cast 而不是 typeId：宿主包装的原生类（bridge HostObject）
         // 以 TypeId::Object 出现，typeId 判断会漏掉它们。
         if(auto *klass = dynamic_cast<ClassObject *>(obj); klass && klass->meta) {
+            // super.property = v：属性定义在脚本类链上时必须执行 setter（this=实例），
+            // 不能被原生基类同名成员截获——KAG 的 AffineLayer.left 就靠它重算位置。
+            if(auto *receiver = currentReceiver(vmState)) {
+                if(PropMeta *propMeta = findClassProperty(vmState, klass->meta, atom)) {
+                    Value property = propertyForReceiver(vmState, receiver, atom, propMeta);
+                    if(propObjectSet(vmState, src, property))
+                        return true;
+                }
+            }
             if(auto *nativeBase = superNativeTarget(vmState, vmState.curFrame(), klass);
                nativeBase && nativeBase->hasProp(atom)) {
                 nativeBase->setProp(atom, src);
@@ -3189,13 +3227,16 @@ namespace cial::vm {
                     regs[r3] = Value{};
                 return DispatchRet::Continue;
             }
-            // 其余对象：成员名访问
+            // 其余对象：成员名访问。必须走与 obj.member 相同的解析，
+            // 否则类 property（getter）与原生成员表都会被绕过：
+            // KAG 的 EnvGraphicLayer 用 `target["left"] = v` 驱动移动动画，
+            // 直接 getProp 会取回 Property 对象本体而不是 getter 结果。
             Value key = idx;
             if(const auto r = key.toString(); r.isFailed()) {
                 throw std::runtime_error("index must be convertible to string");
             }
             const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
-            regs[r3] = obj.requireObject()->getProp(atom);
+            propGetMember(*this, cur, obj, atom, regs[r3], pc);
             return DispatchRet::Continue;
         }
         if(obj.isString()) {
@@ -3246,7 +3287,12 @@ namespace cial::vm {
             throw std::runtime_error("index must be convertible to string");
         }
         const Atom atom = rt.atomTable.intern(*key.asString().unwrap());
-        obj.requireObject()->setProp(atom, regs[r3]);
+        // 与 obj.member = v 同路径：槽位是类 property 时调 setter，
+        // 而不是把值直接写进原生基类（KAG 的 target["left"] = v 动画依赖它）。
+        if(propSetMember(*this, obj, atom, regs[r3], pc)) {
+            cur->pc = pc;
+            return DispatchRet::Call;
+        }
         return DispatchRet::Continue;
     }
 
@@ -3292,6 +3338,16 @@ namespace cial::vm {
                 regs[r1] = Value{ *it };
                 return DispatchRet::Continue;
             }
+        }
+        // 没有 with 基座时，TJS2 的 `.member` 等价于 `this.member`：
+        // 顶层 this 就是 global，函数/eval 里则是调用接收者。KAG 的
+        // `e!` 求值（`with (this) .clipleft=...,.clipwidth=...;`）在逗号
+        // 后半段正好走到这里，若回落到 global 就会把参数写到全局，图层
+        // 尺寸/裁剪等参数全部丢失。
+        CallFrame *frame = curFrame();
+        if(frame && frame->thisObj.isObject() && !frame->thisObj.isNull()) {
+            regs[r1] = frame->thisObj;
+            return DispatchRet::Continue;
         }
         regs[r1] = Value{ context.global() };
         return DispatchRet::Continue;

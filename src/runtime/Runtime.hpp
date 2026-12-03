@@ -131,6 +131,14 @@ namespace cial {
 
         explicit Runtime(const u32 gcSize) noexcept : markSweep{ gcSize } {}
 
+        // 安全点回收：只能在 VM 两次 run 之间调用（宿主执行脚本的入口），
+        // 不能在分配路径里调用——VM 内部存在跨分配持有裸指针的代码段。
+        void collectIfLowWatermark() {
+            markSweep.collectIfLow([this] { collectAllMark(); });
+        }
+
+        [[nodiscard]] size_t freeNodes() const noexcept { return markSweep.freeNodes(); }
+
         void addHandleVal(MarkSweepHeader *);
 
         void removeHandleVal(const MarkSweepHeader *);
@@ -171,6 +179,7 @@ namespace cial {
             static_assert(sizeof(T) <= NODE_SIZE, "GC NODE_SIZE too small for object type");
 
             MarkSweepHeader *next = markSweep._nextFree->_next;
+            --markSweep._freeNodes;
             T *newObj = new(markSweep._nextFree) T(std::forward<Args>(args)...);
             newObj->_next = next;
             newObj->_marked = false;
