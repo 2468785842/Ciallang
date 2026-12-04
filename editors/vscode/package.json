@@ -56,7 +56,7 @@
         },
         "ciallang.sdk.version": {
           "type": "string",
-          "default": "0.1.0-preview.2",
+          "default": "0.1.0-preview.5",
           "scope": "application",
           "description": "Exact official Cial SDK release version (without v)"
         }

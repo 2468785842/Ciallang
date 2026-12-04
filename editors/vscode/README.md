@@ -37,7 +37,7 @@ F5 配置通过 `CIALLANG_DEBUG_ROOT` 绑定当前源码仓库，只使用
 查找顺序为：`ciallang.executable` → `ciallang.sdk.path` → 活动文件/工作区祖先中的
 `build/<平台>/<Debug|Release>/[tools/lsp/]cial-lsp` → PATH → 自动下载的 SDK。
 显式路径配置错误时直接报告，不会改用其他服务器。SDK 缓存按版本、系统、架构隔离。
-默认版本为 `0.1.0-preview.2`；仅在对应 Release 附件公开后可下载，旧 `preview.1` 不含所需 LSP。
+默认版本为 `0.1.0-preview.5`；仅在对应 Release 附件公开后可下载，旧 `preview.1` 不含所需 LSP。
 Windows x64、Linux x64、macOS ARM64 对应当前发布矩阵；其他架构需要自行构建并配置路径。
 Linux/macOS 的系统下限与运行库要求见[发布说明](../../packaging/RELEASE_NOTES.md)。
 未受信任的工作区不启动扩展。下载使用 HTTPS；离线或网络限制环境可手动下载、校验并解压 SDK。
@@ -46,9 +46,9 @@ Linux/macOS 的系统下限与运行库要求见[发布说明](../../packaging/R
 
 ```json
 {
-  "ciallang.sdk.path": "C:/tools/ciallang-0.1.0-preview.2-windows-x64",
+  "ciallang.sdk.path": "C:/tools/ciallang-0.1.0-preview.5-windows-x64",
   "ciallang.sdk.autoDownload": true,
-  "ciallang.sdk.version": "0.1.0-preview.2",
+  "ciallang.sdk.version": "0.1.0-preview.5",
   "ciallang.declarationFiles": ["types/host.d.tjs"]
 }
 ```

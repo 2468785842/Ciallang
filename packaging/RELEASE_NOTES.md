@@ -1,21 +1,20 @@
-这是 Ciallang 的第二个预览版，在首个预览版的基础上交付 C++ 语言服务器与可分发的系统接口声明。
-
-## 2026-11-12 同版本修订
-
-- VSCode 插件更新为 0.2.1：缺少 SDK 时提供下载/设置通知，使用新的缓存目录以替换原 preview.2 缓存。
-- 修复真实工程目录下 Array.push 等声明跳转；增加常驻文件、符号和声明索引及文件变更更新。
-- Exception 类引用仅跳转到类声明；限定类型引用按完整名称解析。
-- 声明支持联合类型、限定类型和数组元素类型，补齐标准库参数、返回值、异常与示例文档。
-- SDK 声明包新增工程规范和文件 SHA-256 清单。真正动态的值保留 any；完整静态检查仍不支持。
+这是 Ciallang 的第三个预览版，重点是把运行时性能拉到可用区间：GC 空闲链与节点池、
+类方法绑定闭包缓存。上一版（preview.2）之后的 preview.3 / preview.4 标签因 CI 未通过
+没有产出发行包，请以本版为准。
 
 ## 本版提供
 
-- **C++ 语言服务器 `cial-lsp`**（新增，随发行包提供）：stdio LSP 提供实时编译/声明诊断、关键字与文档补全、基于保守类型推导的成员补全、悬停、跳转定义与文档/工作区符号。诊断与声明解析在进程内完成；VSCode 扩展（`editors/vscode`）直接启动该服务器，不再依赖 Python。绑定级重命名尚未移植。
-- **VSCode 扩展**：提供可安装的 `.vsix`，缺少本地语言服务器时通知下载匹配版本的工具 SDK，校验 SHA-256 并引用 `bin/cial-lsp.exe`；支持离线 SDK 路径与缓存复用。
-- **系统接口声明随包分发**：构建期按顶层符号生成 `.d.tjs`（`Array.d.tjs`、`Math.d.tjs`、`globals.d.tjs` 等，CLI 新增 `--api-decl-dir`），CLI 压缩包与 SDK 安装均包含 `share/ciallang/declarations/`；脚本工具直接读取声明文件获得签名与文档，无需查看 C++ 源码。
-- **标准库具名签名与文档**：Math、Date、Dictionary、RegExp、Array、String、Octet、RandomGenerator、Scripts 的方法登记具名参数、返回类型与 `/** */` 文档，类级文档随声明导出。
-- **宿主 SDK 声明导出**：注册的类可附类型级文档（`ApiCatalog` typeDocs），可选能力库按构建开关门控注册——关闭的库不出现在声明产物中。
-- CLI、REPL、JSON 编译诊断、TJS2 字节码加载与转译、源码 SDK 安装等首版能力延续，兼容范围见[兼容性说明](https://github.com/2468785842/Ciallang/blob/v0.1.0-preview.2/doc/compatibility.md)。
+- **GC 性能**：空闲链改为 O(1)（"下一个空闲节点"存在对象载荷首字节），分配不再从头
+  扫描整块池；节点池改为整块 arena 分配并支持按需扩容（`CIAL_GC_MAX_NODES` 设上限），
+  存活对象接近容量时不再退化成"每次分配都整池回收"。真实游戏同一段剧情 6000 帧
+  45.6 s → 0.73 s，20 万帧从"45 分钟没跑完" → 102 s（TJS2 后端同场景 99 s）。
+- **回收停顿**：需要终结的对象改由注册表登记，回收时不再整池扫描找"不可达且需终结"
+  的对象；单次停顿上限 77.7 ms → 22.3 ms。
+- **类方法绑定闭包缓存**：`DataObject::getProp` 读取类方法时按实例缓存绑定到 `this`
+  的闭包，类对象被写入时按 `Runtime::classRevision` 整体失效；4 万帧 41.7 s → 26.3 s。
+- **诊断开关**：`CIAL_GC_STATS` / `CIAL_GC_STATS_FILE`（存活对象类型分布、回收次数与
+  停顿分项）、`CIAL_GC_DUMP`（关停前按脚本类名统计存活实例）。
+- 上一版的语言服务器、VSCode 扩展、系统接口声明与标准库文档能力全部保留。
 
 ## 下载与运行
 
@@ -34,8 +33,8 @@ Windows 将程序名替换为 `bin/cial.exe`。程序运行不需要源码、vcp
 
 ## 已知限制
 
-- 语言服务器的绑定级重命名、声明/实现一致性检查与完整静态类型检查尚未实现；范围见[LSP 文档](https://github.com/2468785842/Ciallang/blob/v0.1.0-preview.2/doc/lsp.md)。
-- 尚不能直接替换 krkr2 的 TJS2 核心：双向对象桥、TVP/XP3 接入及真实游戏验收仍未完成，见[接入计划](https://github.com/2468785842/Ciallang/blob/v0.1.0-preview.2/doc/krkr2-integration.md)。
+- 语言服务器的绑定级重命名、声明/实现一致性检查与完整静态类型检查尚未实现；范围见[LSP 文档](https://github.com/2468785842/Ciallang/blob/v0.1.0-preview.5/doc/lsp.md)。
+- 尚不能直接替换 krkr2 的 TJS2 核心：双向对象桥、TVP/XP3 接入及真实游戏验收仍未完成，见[接入计划](https://github.com/2468785842/Ciallang/blob/v0.1.0-preview.5/doc/krkr2-integration.md)。
 - 字节码 proxy、缺失成员 typeof、动态类及部分 Unicode 边界仍有缺口；模块系统和 DAP 调试器尚未实现。
 
 普通 CI 覆盖三平台 Debug/Release、Windows JIT、LSP 协议回归与 Release SDK 安装消费测试。
