@@ -84,6 +84,10 @@ namespace cial {
             return std::move(at);
         }();
 
+        // 类成员写入的全局版本号：实例上缓存的"绑定到 this 的类方法闭包"用它
+        // 失效（脚本可能给任何类的类对象补/改方法，改完所有实例的缓存都要重取）。
+        u64 classRevision{ 0 };
+
         WellKnownAtoms wkAtoms = [this] {
             WellKnownAtoms w{};
             w.count = atomTable.intern("count"_str);
@@ -130,6 +134,10 @@ namespace cial {
         ~Runtime() { markSweep.destroyObjects(); } // handles 等成员仍存活时析构原生闭包
 
         explicit Runtime(const u32 gcSize) noexcept : markSweep{ gcSize } {}
+
+        // CIAL_GC_DUMP：关停前按脚本类名统计仍存活的对象，用来判断长跑里到底是
+        // 哪类实例在滞留（动态类型名对没有源码可读的现场很重要）。
+        void debugDumpLiveClasses(FILE *sink) const;
 
         // 安全点回收：只能在 VM 两次 run 之间调用（宿主执行脚本的入口），
         // 不能在分配路径里调用——VM 内部存在跨分配持有裸指针的代码段。
@@ -178,14 +186,20 @@ namespace cial {
         T *allocate(Args &&...args) {
             static_assert(sizeof(T) <= NODE_SIZE, "GC NODE_SIZE too small for object type");
 
-            MarkSweepHeader *next = markSweep._nextFree->_next;
+            MarkSweepHeader *node = markSweep._freeList;
+            // _next 是“遍历整池对象”的链，载荷里的指针是“空闲链”。两者都要在
+            // 构造前取出：构造会把节点内存整块覆盖。
+            MarkSweepHeader *chain = node->_next;
+            MarkSweepHeader *nextFree = MarkSweep::freeLink(node);
             --markSweep._freeNodes;
-            T *newObj = new(markSweep._nextFree) T(std::forward<Args>(args)...);
-            newObj->_next = next;
+            T *newObj = new(node) T(std::forward<Args>(args)...);
+            newObj->_next = chain;
             newObj->_marked = false;
             newObj->_isFree = false;
+            if(newObj->needsFinalization())
+                markSweep.registerFinalizable(newObj);
 
-            markSweep._nextFree = next;
+            markSweep._freeList = nextFree;
             return newObj;
         }
 
@@ -195,7 +209,7 @@ namespace cial {
         template <typename T, typename... Args>
             requires std::is_base_of_v<MarkSweepHeader, T>
         RootGuard<T> create(Args &&...args) {
-            if(!markSweep._nextFree || !markSweep._nextFree->_isFree) {
+            if(markSweep._freeList == nullptr) {
                 markSweep.findIdleNode([this] { collectAllMark(); });
             }
 

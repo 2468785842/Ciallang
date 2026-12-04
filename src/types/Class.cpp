@@ -392,6 +392,7 @@ namespace cial {
             ++_slotRevision;
         else
             it->second = v;
+        ++_rt->classRevision;
     }
 
     Value ClassObject::getProp(const Atom a) {
@@ -440,6 +441,7 @@ namespace cial {
         if(!_props.erase(a))
             return false;
         ++_slotRevision;
+        ++_rt->classRevision;
         return true;
     }
 
@@ -476,6 +478,12 @@ namespace cial {
         // 无条件优先会遮蔽实例同名字段；也不能走 ClassObject::getProp，
         // 它在未命中时抛异常。
         if(_class) {
+            // 类方法闭包缓存：按 Runtime::classRevision 失效（见 Class.hpp 成员注释）
+            const auto revision = _vmState->rt.classRevision;
+            if(_boundRevision != revision) {
+                _boundMethods.clear();
+                _boundRevision = revision;
+            }
             const auto &classSlots = _class->props();
             if(const auto it = classSlots.find(a); it != classSlots.end()) {
                 const auto &candidate = it->second;
@@ -486,17 +494,23 @@ namespace cial {
                         // `diffOrigLoadImages = loadImages` 后经 `orig(...)` 回调，
                         // 未绑定实例的 this 会让它回落到 global 并再次取到重写后的
                         // 同名方法，形成无限递归。
+                        if(const auto cached = _boundMethods.find(a); cached != _boundMethods.end())
+                            return cached->second;
                         if(type == TypeId::Function) {
                             auto *fn = static_cast<Function *>(candidate.asObject().unwrap());
                             const auto bound = _vmState->context.rt().create<Function>(fn->meta);
                             bound->thisObj = this;
-                            return Value{ bound.get() };
+                            const Value value{ bound.get() };
+                            _boundMethods.emplace(a, value);
+                            return value;
                         }
                         if(type == TypeId::NativeFunction) {
                             auto *fn = static_cast<NativeFunction *>(candidate.asObject().unwrap());
                             const auto bound = _vmState->context.rt().create<NativeFunction>(*fn);
                             bound->setThisObj(Value{ this });
-                            return Value{ bound.get() };
+                            const Value value{ bound.get() };
+                            _boundMethods.emplace(a, value);
+                            return value;
                         }
                         return candidate;
                     }
@@ -504,10 +518,14 @@ namespace cial {
             }
         }
 
+        if(const auto cached = _boundMethods.find(a); cached != _boundMethods.end())
+            return cached->second;
         if(auto *meta = findClassMethod(*_vmState, _class->meta, a)) {
             const auto fun = _vmState->context.rt().create<Function>(meta);
             fun->thisObj = this;
-            return Value{ fun.get() };
+            const Value value{ fun.get() };
+            _boundMethods.emplace(a, value);
+            return value;
         }
 
         if(_nativeBase && _nativeBase->hasProp(a))

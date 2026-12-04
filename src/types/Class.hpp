@@ -123,6 +123,12 @@ namespace cial {
             for(const auto &clazz : _superClass | std::views::values) {
                 clazz->marked();
             }
+
+            for(auto &v : _boundMethods | std::views::values) {
+                if(v.isObject() && !v.isNull()) {
+                    v.asObject().value()->marked();
+                }
+            }
         }
 
         bool instanceOf(const Atom a) override {
@@ -196,6 +202,11 @@ namespace cial {
         Map<Atom, ClassObject *> _superClass{};
         ClassObject *_lastSuperClass{};
         Object *_nativeBase{};
+        // 绑定到本实例的类方法闭包缓存。每次读类方法都新建绑定闭包是最大的
+        // GC 分配源（KAG 里每帧成千上万个短命 Function），缓存后同一实例对
+        // 同一名字只建一次；类对象被写入时用 Runtime::classRevision 整体失效。
+        Map<Atom, Value> _boundMethods{};
+        u64 _boundRevision{ ~0ull };
     };
 
     class GlobalObject : public ClassObject {
