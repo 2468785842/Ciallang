@@ -525,11 +525,25 @@ namespace cial::stdlib {
             return false;
         }
 
+        // 结构体写出的依据与 TJS2 相同：Dictionary/Array 写成结构体，其它对象一律
+        // null。桥接的宿主包装不是 cial::Dictionary/Array，但 instanceOf 会转发到
+        // 宿主对象，成员/元素经 Runtime 的宿主钩子取得（与 Dictionary.assign 同一条
+        // 通路），这样原生返回的宿主字典、数组也能按 TJS2 的格式写出。
+        struct StructWriter {
+            VM &vm;
+        };
+
+        bool hostMembers(StructWriter &w, Object *obj, const Runtime::MemberVisitor &visit) {
+            const auto &hook = w.vm.rt().hostEnumMembersHook;
+            return hook && hook(obj, visit);
+        }
+
         void saveStructTextValue(std::string &out, const Value &v, ObjStack &stack, const std::string &indent,
-                                 const AtomTable &table);
+                                 StructWriter &w);
+        void saveStructBinaryValue(std::string &out, const Value &v, ObjStack &stack, StructWriter &w);
 
         void saveStructTextArray(std::string &out, const Array *arr, ObjStack &stack, const std::string &indent,
-                                 const AtomTable &table) {
+                                 StructWriter &w) {
             stack.push_back(arr);
             out += "(const) [\r\n";
             const std::string indent2 = indent + " ";
@@ -537,7 +551,7 @@ namespace cial::stdlib {
                 out += indent2;
                 const Value &item = arr->elements[i];
                 if(item.isObject())
-                    saveStructTextValue(out, item, stack, indent2, table);
+                    saveStructTextValue(out, item, stack, indent2, w);
                 else
                     out += expressionString(item);
                 out += (i != arr->elements.size() - 1) ? ",\r\n" : "\r\n";
@@ -548,7 +562,7 @@ namespace cial::stdlib {
         }
 
         void saveStructTextDictionary(std::string &out, const Dictionary *dic, ObjStack &stack,
-                                      const std::string &indent, const AtomTable &table) {
+                                      const std::string &indent, StructWriter &w) {
             stack.push_back(dic);
             out += "(const) %[\r\n";
             const std::string indent2 = indent + " ";
@@ -559,10 +573,10 @@ namespace cial::stdlib {
                 first = false;
                 out += indent2;
                 out += '"';
-                out += escapeC(atomString(table, atom));
+                out += escapeC(atomString(w.vm.rt().atomTable, atom));
                 out += "\" => ";
                 if(value.isObject())
-                    saveStructTextValue(out, value, stack, indent2, table);
+                    saveStructTextValue(out, value, stack, indent2, w);
                 else
                     out += expressionString(value);
             }
@@ -573,17 +587,66 @@ namespace cial::stdlib {
             stack.pop_back();
         }
 
+        // 宿主字典：成员由桥接枚举；钩子缺失或枚举失败返回 false，交给调用方写 null。
+        bool saveStructTextHostDictionary(std::string &out, Object *obj, ObjStack &stack, const std::string &indent,
+                                          StructWriter &w) {
+            std::string body = "(const) %[\r\n";
+            const std::string indent2 = indent + " ";
+            stack.push_back(obj);
+            bool first = true;
+            const bool ok = hostMembers(w, obj, [&](Atom name, const Value &value) {
+                if(!first)
+                    body += ",\r\n";
+                first = false;
+                body += indent2;
+                body += '"';
+                body += escapeC(atomString(w.vm.rt().atomTable, name));
+                body += "\" => ";
+                if(value.isObject())
+                    saveStructTextValue(body, value, stack, indent2, w);
+                else
+                    body += expressionString(value);
+            });
+            stack.pop_back();
+            if(!ok)
+                return false;
+            if(!first)
+                body += "\r\n";
+            body += indent;
+            body += "]";
+            out += body;
+            return true;
+        }
+
+        bool saveStructTextHostArray(std::string &out, Object *obj, ObjStack &stack, const std::string &indent,
+                                     StructWriter &w) {
+            if(!w.vm.rt().hostArrayAssignHook)
+                return false;
+            auto holder = w.vm.rt().create<Array>(&w.vm.rt());
+            auto *elements = holder.get();
+            if(!elements || !w.vm.rt().hostArrayAssignHook(obj, elements))
+                return false;
+            saveStructTextArray(out, elements, stack, indent, w);
+            return true;
+        }
+
         void saveStructTextValue(std::string &out, const Value &v, ObjStack &stack, const std::string &indent,
-                                 const AtomTable &table) {
+                                 StructWriter &w) {
             auto *obj = v.asObject().unwrap();
             if(stackContains(stack, obj)) {
                 out += "null /* object recursion detected */";
                 return;
             }
             if(auto *arr = dynamic_cast<const Array *>(obj)) {
-                saveStructTextArray(out, arr, stack, indent, table);
+                saveStructTextArray(out, arr, stack, indent, w);
             } else if(auto *dic = dynamic_cast<const Dictionary *>(obj)) {
-                saveStructTextDictionary(out, dic, stack, indent, table);
+                saveStructTextDictionary(out, dic, stack, indent, w);
+            } else if(obj && obj->instanceOf(Runtime::ATOM_DICTIONARY) &&
+                      saveStructTextHostDictionary(out, obj, stack, indent, w)) {
+                // 宿主字典已写出
+            } else if(obj && obj->instanceOf(Runtime::ATOM_ARRAY) &&
+                      saveStructTextHostArray(out, obj, stack, indent, w)) {
+                // 宿主数组已写出
             } else {
                 // 其他对象存为 null（原版同），对象调试串留在注释里
                 std::ostringstream oss;
@@ -594,42 +657,79 @@ namespace cial::stdlib {
 
         void saveStructBinaryValue(std::string &out, const Value &v, ObjStack &stack, const AtomTable &table);
 
-        void saveStructBinaryArray(std::string &out, const Array *arr, ObjStack &stack, const AtomTable &table) {
+        void saveStructBinaryArray(std::string &out, const Array *arr, ObjStack &stack, StructWriter &w) {
             stack.push_back(arr);
             putStartArray(out, arr->elements.size());
             for(const auto &item : arr->elements) {
                 if(item.isObject())
-                    saveStructBinaryValue(out, item, stack, table);
+                    saveStructBinaryValue(out, item, stack, w);
                 else
                     putScalar(out, item);
             }
             stack.pop_back();
         }
 
-        void saveStructBinaryDictionary(std::string &out, const Dictionary *dic, ObjStack &stack,
-                                        const AtomTable &table) {
+        void saveStructBinaryDictionary(std::string &out, const Dictionary *dic, ObjStack &stack, StructWriter &w) {
             stack.push_back(dic);
             putStartMap(out, dic->members.size());
             for(const auto &[atom, value] : dic->members) {
-                putString(out, atomString(table, atom));
+                putString(out, atomString(w.vm.rt().atomTable, atom));
                 if(value.isObject())
-                    saveStructBinaryValue(out, value, stack, table);
+                    saveStructBinaryValue(out, value, stack, w);
                 else
                     putScalar(out, value);
             }
             stack.pop_back();
         }
 
-        void saveStructBinaryValue(std::string &out, const Value &v, ObjStack &stack, const AtomTable &table) {
+        // 地图要先写成员数：先数一遍再写一遍，避免把宿主值留在容器里跨分配持有。
+        bool saveStructBinaryHostDictionary(std::string &out, Object *obj, ObjStack &stack, StructWriter &w) {
+            size_t count = 0;
+            if(!hostMembers(w, obj, [&](Atom, const Value &) { ++count; }))
+                return false;
+            std::string body;
+            putStartMap(body, count);
+            stack.push_back(obj);
+            const bool ok = hostMembers(w, obj, [&](Atom name, const Value &value) {
+                putString(body, atomString(w.vm.rt().atomTable, name));
+                if(value.isObject())
+                    saveStructBinaryValue(body, value, stack, w);
+                else
+                    putScalar(body, value);
+            });
+            stack.pop_back();
+            if(!ok)
+                return false;
+            out += body;
+            return true;
+        }
+
+        bool saveStructBinaryHostArray(std::string &out, Object *obj, ObjStack &stack, StructWriter &w) {
+            if(!w.vm.rt().hostArrayAssignHook)
+                return false;
+            auto holder = w.vm.rt().create<Array>(&w.vm.rt());
+            auto *elements = holder.get();
+            if(!elements || !w.vm.rt().hostArrayAssignHook(obj, elements))
+                return false;
+            saveStructBinaryArray(out, elements, stack, w);
+            return true;
+        }
+
+        void saveStructBinaryValue(std::string &out, const Value &v, ObjStack &stack, StructWriter &w) {
             auto *obj = v.asObject().unwrap();
             if(stackContains(stack, obj)) {
                 putU8(out, TYPE_NIL); // 环 → null
                 return;
             }
             if(auto *arr = dynamic_cast<const Array *>(obj)) {
-                saveStructBinaryArray(out, arr, stack, table);
+                saveStructBinaryArray(out, arr, stack, w);
             } else if(auto *dic = dynamic_cast<const Dictionary *>(obj)) {
-                saveStructBinaryDictionary(out, dic, stack, table);
+                saveStructBinaryDictionary(out, dic, stack, w);
+            } else if(obj && obj->instanceOf(Runtime::ATOM_DICTIONARY) &&
+                      saveStructBinaryHostDictionary(out, obj, stack, w)) {
+                // 宿主字典已写出
+            } else if(obj && obj->instanceOf(Runtime::ATOM_ARRAY) && saveStructBinaryHostArray(out, obj, stack, w)) {
+                // 宿主数组已写出
             } else {
                 putU8(out, TYPE_NIL); // 其他对象 → null（原版同）
             }
@@ -1963,12 +2063,14 @@ namespace cial::stdlib {
         if(modeHasFlag(argCount, args, 1, 'b')) {
             std::string out{ reinterpret_cast<const char *>(SER_HEADER), sizeof(SER_HEADER) };
             std::vector<const Object *> stack{ arr };
-            saveStructBinaryArray(out, arr, stack, vm->rt().atomTable);
+            StructWriter writer{ *vm };
+            saveStructBinaryArray(out, arr, stack, writer);
             writeFileBytes(vm, name, out, storageMode(argCount, args), true);
         } else {
             std::string out;
             std::vector<const Object *> stack{ arr };
-            saveStructTextArray(out, arr, stack, {}, vm->rt().atomTable);
+            StructWriter writer{ *vm };
+            saveStructTextArray(out, arr, stack, {}, writer);
             writeFileBytes(vm, name, out, storageMode(argCount, args), false);
         }
         return thisObj;
@@ -2037,12 +2139,14 @@ namespace cial::stdlib {
         if(modeHasFlag(argCount, args, 1, 'b')) {
             std::string out{ reinterpret_cast<const char *>(SER_HEADER), sizeof(SER_HEADER) };
             std::vector<const Object *> stack{ dic };
-            saveStructBinaryDictionary(out, dic, stack, vm->rt().atomTable);
+            StructWriter writer{ *vm };
+            saveStructBinaryDictionary(out, dic, stack, writer);
             writeFileBytes(vm, name, out, storageMode(argCount, args), true);
         } else {
             std::string out;
             std::vector<const Object *> stack{ dic };
-            saveStructTextDictionary(out, dic, stack, {}, vm->rt().atomTable);
+            StructWriter writer{ *vm };
+            saveStructTextDictionary(out, dic, stack, {}, writer);
             writeFileBytes(vm, name, out, storageMode(argCount, args), false);
         }
         return thisObj;
