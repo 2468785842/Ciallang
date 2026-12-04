@@ -83,7 +83,7 @@ namespace cial {
 
         // 终结回调需要留出执行空间：一池对象都在等待终结时补一小段。
         if(_freeList == nullptr && !pendingFinalizers.empty())
-            initArena(64);
+            growBy(64);
 
         if(_freeList == nullptr) {
             // 池耗尽是可恢复的运行期错误：由宿主按 std::exception 处理，

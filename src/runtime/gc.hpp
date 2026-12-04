@@ -80,9 +80,7 @@ namespace cial {
 
     public:
         using MarkFunc = std::function<void()>;
-        explicit MarkSweep(const size_t size) : _lowWatermark(size / 4), _maxNodes(nodesCap(size)) {
-            _head = initArena(size);
-        }
+        explicit MarkSweep(const size_t size) : _lowWatermark(size / 4), _maxNodes(nodesCap(size)) { growBy(size); }
 
         ~MarkSweep() {
             destroyObjects();
@@ -238,17 +236,23 @@ namespace cial {
             return head;
         }
 
-        // 池满且回收腾不出空间时扩容一段，返回是否扩容成功。
-        bool grow() {
-            const size_t extra = _capacity / 2 > 65536 ? _capacity / 2 : 65536;
-            if(_capacity + extra > _maxNodes)
-                return false;
-            MarkSweepHeader *segment = initArena(extra);
+        // 建一段新节点，并接到遍历链（_head）最前面。忘记接线的话这段节点虽然
+        // 能分配，却永远扫不到、也析构不到。
+        void growBy(const size_t count) {
+            MarkSweepHeader *segment = initArena(count);
             MarkSweepHeader *tail = segment;
             while(tail->_next != nullptr)
                 tail = tail->_next;
             tail->_next = _head;
             _head = segment;
+        }
+
+        // 池满且回收腾不出空间时扩容一段，返回是否扩容成功。
+        bool grow() {
+            const size_t extra = _capacity / 2 > 65536 ? _capacity / 2 : 65536;
+            if(_capacity + extra > _maxNodes)
+                return false;
+            growBy(extra);
             return true;
         }
     };
