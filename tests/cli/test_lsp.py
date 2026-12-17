@@ -67,6 +67,14 @@ class LspClient:
                    "params": {"textDocument": {"uri": uri, "version": version, "languageId": "ciallang",
                                                "text": text}}})
 
+    def open_with_html_escapes(self, uri, text):
+        payload = {"jsonrpc": "2.0", "method": "textDocument/didOpen",
+                   "params": {"textDocument": {"uri": uri, "version": 1, "languageId": "ciallang",
+                                               "text": text}}}
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8").replace(b"=", b"\\u003d")
+        self.process.stdin.write(b"Content-Length: " + str(len(data)).encode("ascii") + b"\r\n\r\n" + data)
+        self.process.stdin.flush()
+
     def change(self, uri, text, version):
         self.send({"jsonrpc": "2.0", "method": "textDocument/didChange",
                    "params": {"textDocument": {"uri": uri, "version": version},
@@ -136,6 +144,13 @@ class LspProtocolTest(unittest.TestCase):
         self.client.change(uri, "var ok = 1;", version=3)
         published = self.client.diagnostics()
         self.assertEqual(published, [])
+
+    def test_diagnostics_accept_json_escaped_html_characters(self):
+        path = self.root / "escaped-html.tjs"
+        text = "var a = b = 0;\nif (a == 6) {}\n"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        self.client.open_with_html_escapes(uri_of(path), text)
+        self.assertEqual(self.client.diagnostics(), [])
 
     def test_keyword_and_document_completion(self):
         uri = self.open_document("completion.tjs", "function foobar() {}\nvar value = 1;\n")

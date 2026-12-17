@@ -27,6 +27,7 @@ set(SOURCES
         ssa_integration_test.cpp
         ssa_test.cpp
         execution_trace_test.cpp
+        lsp_json_test.cpp
         tail_recursion_test.cpp
         jit_test.cpp
         tjsbc_reader_test.cpp
@@ -53,6 +54,9 @@ target_link_libraries(CiallangTests
 # declaration_test 的执行侧拒绝用例直接驱动 cli::compile（CLI 关闭时跳过）
 if(TARGET cialcli)
     target_link_libraries(CiallangTests PRIVATE cialcli)
+endif()
+if(TARGET ciallsp)
+    target_link_libraries(CiallangTests PRIVATE ciallsp)
 endif()
 
 target_include_directories(CiallangTests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

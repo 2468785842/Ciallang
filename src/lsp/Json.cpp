@@ -180,7 +180,9 @@ namespace cial::lsp {
                             } else {
                                 appendUtf8(out, point);
                             }
-                            break;
+                            // hex4()（以及代理对分支）已经把 _pos 移到转义序列末尾，
+                            // 不能再落入循环底部的 ++_pos，否则会吞掉转义后的下一个字符。
+                            continue;
                         }
                         default:
                             fail("invalid escape");
