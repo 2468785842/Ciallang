@@ -1,6 +1,6 @@
 # CLI 打包与发布
 
-运行时版本只在 `vcpkg.json` 的 `version-string` 中维护，当前为 `0.1.0`。
+运行时版本只在 `vcpkg.json` 的 `version-string` 中维护，当前为 `0.1.1`。
 `tools/generate_version.py` 读取并校验版本，在构建目录生成：
 
 - `generated/Version.cmake`：数值版本、预发布后缀和完整版本，供 `project(VERSION)` 与 CPack 使用。

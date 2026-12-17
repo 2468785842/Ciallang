@@ -26,7 +26,7 @@ F5 配置通过 `CIALLANG_DEBUG_ROOT` 绑定当前源码仓库，只使用
 这些编辑功能不依赖语言服务；正则与除法使用局部上下文保守区分，不提供语义着色。
 词法依据见 [语法说明](../../doc/syntax.md)，规则位于 `syntaxes/ciallang.tmLanguage.json`。
 
-安装发布附件 `ciallang-language-0.2.2.vsix` 后打开 `.tjs` 即可使用。首次找不到语言服务器时，
+安装发布附件 `ciallang-language-0.2.3.vsix` 后打开 `.tjs` 即可使用。首次找不到语言服务器时，
 插件显示“下载 SDK / 打开设置”通知，点击下载后从官方 GitHub Release 获取指定版本，校验同名 `.sha256`，
 解压到 VSCode 全局存储并启动 `bin/cial-lsp.exe`（Linux/macOS 为 `bin/cial-lsp`）。
 系统声明通过 SDK 的 `share/ciallang/declarations/` 自动加载，无需手动配置路径。
@@ -37,7 +37,7 @@ F5 配置通过 `CIALLANG_DEBUG_ROOT` 绑定当前源码仓库，只使用
 查找顺序为：`ciallang.executable` → `ciallang.sdk.path` → 活动文件/工作区祖先中的
 `build/<平台>/<Debug|Release>/[tools/lsp/]cial-lsp` → PATH → 自动下载的 SDK。
 显式路径配置错误时直接报告，不会改用其他服务器。SDK 缓存按版本、系统、架构隔离。
-默认版本为 `0.1.0`；仅在对应 Release 附件公开后可下载，旧 `preview.1` 不含所需 LSP。
+默认版本为 `0.1.1`；仅在对应 Release 附件公开后可下载，旧 `preview.1` 不含所需 LSP。
 Windows x64、Linux x64、macOS ARM64 对应当前发布矩阵；其他架构需要自行构建并配置路径。
 Linux/macOS 的系统下限与运行库要求见[发布说明](../../packaging/RELEASE_NOTES.md)。
 未受信任的工作区不启动扩展。下载使用 HTTPS；离线或网络限制环境可手动下载、校验并解压 SDK。
@@ -46,9 +46,9 @@ Linux/macOS 的系统下限与运行库要求见[发布说明](../../packaging/R
 
 ```json
 {
-  "ciallang.sdk.path": "C:/tools/ciallang-0.1.0-windows-x64",
+  "ciallang.sdk.path": "C:/tools/ciallang-0.1.1-windows-x64",
   "ciallang.sdk.autoDownload": true,
-  "ciallang.sdk.version": "0.1.0",
+  "ciallang.sdk.version": "0.1.1",
   "ciallang.declarationFiles": ["types/host.d.tjs"]
 }
 ```
