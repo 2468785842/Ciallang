@@ -21,11 +21,11 @@
 
 ## 快速开始
 
-直接运行可下载[预览版 preview.2](https://github.com/2468785842/Ciallang/releases/tag/v0.1.0-preview.2)，
+直接运行可下载[正式版 0.1.0](https://github.com/2468785842/Ciallang/releases/tag/v0.1.0)，
 校验 SHA-256 后解压，执行 `bin/cial examples/hello.tjs`（Windows 使用 `bin/cial.exe`）。
 系统要求与已知限制见发布说明；C++ SDK 需从源码安装。
 
-VSCode 可安装同一发布页的 `ciallang-language-0.2.1.vsix`；打开 `.tjs` 后，插件会在缺少
+VSCode 可安装同一发布页的 `ciallang-language-0.2.2.vsix`；打开 `.tjs` 后，插件会在缺少
 本地语言服务器时自动下载工具 SDK，并引用包内 `cial-lsp`，见 [LSP 与编辑器接入](doc/lsp.md)。
 
 从源码构建：
@@ -65,7 +65,7 @@ println([1, 2, 3].join(", "));
 | [命令行](doc/cli.md) · [源码格式化](doc/formatting.md) · [宿主集成](doc/embedding.md) · [LSP](doc/lsp.md) | 使用与集成 |
 | [语法](doc/syntax.md) · [兼容性](doc/compatibility.md) · [FAQ](doc/faq.md) | 语言支持与常见问题 |
 | [架构](doc/architecture.md) · [性能记录](doc/performance.md) | 实现与测量依据 |
-| [打包与发布](doc/releasing.md) | CLI 预览版、版本来源与 Release CI |
+| [打包与发布](doc/releasing.md) | CLI 打包、版本来源与 Release CI |
 | [krkr2 接入](doc/krkr2-integration.md) | 指定宿主分支、已实现基础与替换验收门槛 |
 | [路线图](doc/roadmap.md) | SDK、`.d.tjs` 声明、工具拆仓、模块与调试器规划 |
 | [文档索引](doc/README.md) · [开发约定](AGENTS.md) · [AI 协作](.agents/README.md) | 查阅与贡献 |
